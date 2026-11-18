@@ -23,6 +23,9 @@ from core.update_checker import UpdateCheckerThread
 from core.profile_manager import ProfileManager
 from core.templates import TemplateManager
 from core.deletion_manager import DeletionManager, DeleteMode
+from core.plugin_manager import (
+    SandboxedFS, SafeDBFacade, PluginUIHooks, PluginEventBus, AppContext, PluginManager
+)
 
 from database import (add_game, get_games, add_episode_if_not_exists, 
                       get_episodes, get_uploads, toggle_upload, update_episode_metadata,
@@ -30,7 +33,7 @@ from database import (add_game, get_games, add_episode_if_not_exists,
                       update_game_ai_url, update_episode_publish_date, update_upload_url, 
                       mark_episode_deleted, delete_game_full, update_game, check_unpublished_shorts,
                       is_game_archived, update_episode_metadata_full, get_episode_metadata,
-                      get_game_playlists, update_game_playlists)
+                      get_game_playlists, update_game_playlists, APP_DATA_DIR)
 
 # --- ОКНА (ДИАЛОГИ) ---
 from gui.dialogs.settings_dialog import SettingsDialog
@@ -46,6 +49,7 @@ from gui.dialogs.schedule_dialog import ScheduleDialog
 from gui.dialogs.select_episode_dialog import SelectEpisodeDialog
 from gui.dialogs.profile_settings_dialog import ProfileSettingsDialog
 from gui.dialogs.episode_metadata_dialog import EpisodeMetadataDialog
+from gui.dialogs.plugins_dialog import PluginsDialog
 
 class LetsPlayManager(QMainWindow):
     def __init__(self):
@@ -65,6 +69,22 @@ class LetsPlayManager(QMainWindow):
         icon_path = os.path.join(BASE_DIR, "assets", "icon.ico")
         if os.path.exists(icon_path):
             self.setWindowIcon(QIcon(icon_path))
+
+        # Инициализация плагинов
+        allowed_roots = [
+            self.config.get("renders_folder", ""),
+            self.config.get("recordings_folder", ""),
+        ]
+        self.plugin_ctx = AppContext(
+            fs=SandboxedFS(allowed_roots),
+            db=SafeDBFacade(),
+            ui=PluginUIHooks(self),
+            events=PluginEventBus(),
+            translate=_,
+            config=self.config,
+        )
+        self.plugin_manager = PluginManager(self.plugin_ctx, APP_DATA_DIR)
+        self.plugin_manager.discover_and_load()
 
         # Центральный виджет (основа окна)
         central_widget = QWidget()
@@ -245,6 +265,12 @@ class LetsPlayManager(QMainWindow):
         profile_settings_act = QAction(_("menu_profile_manager"), self)
         profile_settings_act.triggered.connect(self.open_profile_settings)
         settings_menu.addAction(profile_settings_act)
+
+        settings_menu.addSeparator()
+
+        plugins_act = QAction(_("menu_plugins"), self)
+        plugins_act.triggered.connect(self.open_plugins_dialog)
+        settings_menu.addAction(plugins_act)
 
         # --- 6. Меню "О программе" ---
         about_menu = self.menu_bar.addMenu(_("menu_about"))
@@ -500,6 +526,17 @@ class LetsPlayManager(QMainWindow):
         cut_shorts_action = menu.addAction(f"✂️ {_('menu_cut_shorts')}")
         menu.addSeparator() # Разделитель для безопасности
         delete_action = menu.addAction(f"🗑️ {_('menu_delete_episode_folder')}")
+
+        # --- ПУНКТЫ ПЛАГИНОВ ---
+        plugin_actions = {}
+        if self.plugin_ctx.ui.episode_ctx_actions:
+            menu.addSeparator()
+            for label, callback in self.plugin_ctx.ui.episode_ctx_actions:
+                p_act = menu.addAction(label)
+                plugin_actions[p_act] = callback
+
+        menu.addSeparator() # Разделитель для безопасности
+        delete_action = menu.addAction(f"🗑️ {_('menu_delete_episode_folder')}")
         
         # Показываем меню ровно в месте клика
         action = menu.exec(self.table.viewport().mapToGlobal(pos))
@@ -519,6 +556,8 @@ class LetsPlayManager(QMainWindow):
             self.edit_publish_date(ep_id, row)
         elif action == cut_shorts_action:
             self.open_shorts_cutter(ep_folder)
+        elif action in plugin_actions:
+            plugin_actions[action](ep_id, ep_folder)
         elif action == delete_action:
             self.delete_episode_folder(ep_id, ep_folder)
 
@@ -667,34 +706,6 @@ class LetsPlayManager(QMainWindow):
             _("col_preview"), 
             "YouTube", "RuTube"
         ])
-
-    def open_settings(self):
-        dialog = SettingsDialog(self, self.config)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-
-            # Забираем язык (через currentData получаем "ru_ru" или "en_us")
-            self.config["language"] = dialog.lang_selector.currentData()
-
-            # Если нажали "Сохранить", обновляем словарь
-            self.config["recordings_folder"] = dialog.recordings_input.text()
-            self.config["renders_folder"] = dialog.renders_input.text()
-            self.config["notepad_path"] = dialog.text_editor_input.text()
-            self.config["gimp_path"] = dialog.gimp_input.text()
-            self.config["notes_name"] = dialog.notes_input.text()
-            self.config["preview_name"] = dialog.prev_input.text()
-            self.config["default_codec"] = dialog.codec_combo.currentData()
-            
-            # Сохраняем в файл json
-            save_config(self.config)
-
-            # ЗАГРУЖАЕМ НОВЫЙ СЛОВАРЬ В ПАМЯТЬ
-            load_language(self.config["language"])
-
-            # МГНОВЕННО ОБНОВЛЯЕМ ИНТЕРФЕЙС
-            self.retranslate_ui()
-            
-            # Перерисовываем таблицу, чтобы новые имена файлов применились
-            self.update_table()
 
     def show_compress_dialog(self):
         dialog = CompressDialog(self, self.config)
@@ -1391,10 +1402,42 @@ class LetsPlayManager(QMainWindow):
             # Магия протокола steam:// - запускает игру напрямую без браузера
             webbrowser.open(f"steam://rungameid/{steam_id}")
 
+    def open_settings(self):
+        dialog = SettingsDialog(self, self.config)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+
+            # Забираем язык (через currentData получаем "ru_ru" или "en_us")
+            self.config["language"] = dialog.lang_selector.currentData()
+
+            # Если нажали "Сохранить", обновляем словарь
+            self.config["recordings_folder"] = dialog.recordings_input.text()
+            self.config["renders_folder"] = dialog.renders_input.text()
+            self.config["notepad_path"] = dialog.text_editor_input.text()
+            self.config["gimp_path"] = dialog.gimp_input.text()
+            self.config["notes_name"] = dialog.notes_input.text()
+            self.config["preview_name"] = dialog.prev_input.text()
+            self.config["default_codec"] = dialog.codec_combo.currentData()
+            
+            # Сохраняем в файл json
+            save_config(self.config)
+
+            # ЗАГРУЖАЕМ НОВЫЙ СЛОВАРЬ В ПАМЯТЬ
+            load_language(self.config["language"])
+
+            # МГНОВЕННО ОБНОВЛЯЕМ ИНТЕРФЕЙС
+            self.retranslate_ui()
+            
+            # Перерисовываем таблицу, чтобы новые имена файлов применились
+            self.update_table()
+
     def open_profile_settings(self):
         # Нам нужен экземпляр ProfileManager для передачи в диалог
         dialog = ProfileSettingsDialog(self, self.pm)
         dialog.exec()
+
+    def open_plugins_dialog(self):
+            dlg = PluginsDialog(self, self.config, self.plugin_manager)
+            dlg.exec()
 
     def open_metadata_dialog(self, ep_id, ep_number):
         current_index = self.game_selector.currentIndex()

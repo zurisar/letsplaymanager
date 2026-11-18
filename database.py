@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 import sqlite3
 import os
+import json
 
 # --- ИСПОЛЬЗУЕМ ПАПКУ "ДОКУМЕНТЫ" (Documents) ---
 DOCUMENTS_DIR = os.path.join(os.path.expanduser('~'), 'Documents')
@@ -116,6 +117,17 @@ def init_db():
 
     cursor.execute("INSERT OR IGNORE INTO videohostings (key, display_name) VALUES ('youtube', 'YouTube')")
     cursor.execute("INSERT OR IGNORE INTO videohostings (key, display_name) VALUES ('rutube', 'RuTube')")
+
+    # Таблица плагинов
+    cursor.execute('''
+            CREATE TABLE IF NOT EXISTS plugins (
+                plugin_id TEXT PRIMARY KEY,
+                is_enabled INTEGER DEFAULT 1,
+                is_builtin INTEGER DEFAULT 0,
+                file_path TEXT,
+                settings_json TEXT DEFAULT '{}'
+            )
+        ''')
 
     conn.commit()
     conn.close()
@@ -553,6 +565,60 @@ def relocate_games_root(new_renders_folder: str):
                     "UPDATE games SET folder_path = ? WHERE id = ?",
                     (new_path, game_id)
                 )
+
+def get_plugins_state() -> dict[str, dict]:
+    """Возвращает словарь {plugin_id: {'is_enabled': bool, 'settings': dict}}."""
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT plugin_id, is_enabled, settings_json FROM plugins")
+        result = {}
+        for pid, is_enabled, settings_raw in cursor.fetchall():
+            try:
+                settings = json.loads(settings_raw) if settings_raw else {}
+            except json.JSONDecodeError:
+                settings = {}
+            result[pid] = {
+                "is_enabled": bool(is_enabled),
+                "settings": settings,
+            }
+        return result
+
+
+def upsert_plugin_record(plugin_id: str, is_enabled: bool, is_builtin: bool, file_path: str):
+    """Регистрирует новый плагин в БД (если уже есть — не перезаписывает статус и настройки)."""
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT OR IGNORE INTO plugins (plugin_id, is_enabled, is_builtin, file_path)
+            VALUES (?, ?, ?, ?)
+        ''', (plugin_id, int(is_enabled), int(is_builtin), file_path))
+
+
+def set_plugin_enabled_db(plugin_id: str, is_enabled: bool):
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE plugins SET is_enabled = ? WHERE plugin_id = ?",
+            (int(is_enabled), plugin_id)
+        )
+
+
+def save_plugin_settings_db(plugin_id: str, settings: dict):
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE plugins SET settings_json = ? WHERE plugin_id = ?",
+            (json.dumps(settings, ensure_ascii=False), plugin_id)
+        )
+
+
+def delete_plugin_record(plugin_id: str):
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM plugins WHERE plugin_id = ?", (plugin_id,))
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM plugins WHERE plugin_id = ?", (plugin_id,))
 
 # Блок проверки: этот код выполнится только если запустить этот файл напрямую
 if __name__ == "__main__":

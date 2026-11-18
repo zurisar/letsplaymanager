@@ -353,5 +353,16 @@
     "btn_del_hard": "Удалить насовсем (папка + БД)",
     "opt_del_archive": "В архив — удалить папку, оставить запись в БД (по умолчанию)",
     "opt_del_video_only": "Только видео — оставить превью, заметки и шортсы",
-    "opt_del_hard": "Полное удаление — снести папку и стереть из БД"
+    "opt_del_hard": "Полное удаление — снести папку и стереть из БД",
+    "menu_plugins": "Плагины",
+    "title_plugins_manager": "Управление плагинами",
+    "col_plugin_enabled": "Вкл.",
+    "col_plugin_name": "Плагин",
+    "col_plugin_version": "Версия",
+    "col_plugin_description": "Описание",
+    "btn_add_plugin": "Добавить (.py)",
+    "btn_plugin_settings": "Настройки",
+    "lbl_plugin_builtin": "Встроенный",
+    "dlg_select_plugin_file": "Выберите файл плагина",
+    "msg_confirm_delete_plugin": "Вы действительно хотите удалить плагин"
 }

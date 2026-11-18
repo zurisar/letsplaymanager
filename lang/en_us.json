@@ -349,5 +349,16 @@
     "btn_del_hard": "Delete permanently (folder + DB)",
     "opt_del_archive": "Archive — delete folder, keep DB record (default)",
     "opt_del_video_only": "Video only — keep thumbnails, notes, and shorts",
-    "opt_del_hard": "Full wipe — delete folder and erase from DB"
+    "opt_del_hard": "Full wipe — delete folder and erase from DB",
+    "menu_plugins": "Plugins",
+    "title_plugins_manager": "Plugin Manager",
+    "col_plugin_enabled": "On",
+    "col_plugin_name": "Plugin",
+    "col_plugin_version": "Version",
+    "col_plugin_description": "Description",
+    "btn_add_plugin": "Add (.py)",
+    "btn_plugin_settings": "Settings",
+    "lbl_plugin_builtin": "Built-in",
+    "dlg_select_plugin_file": "Select plugin file",
+    "msg_confirm_delete_plugin": "Are you sure you want to delete the plugin"
 }
