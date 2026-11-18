@@ -140,10 +140,12 @@ class SettingsDialog(QDialog):
             line_edit.setText(folder)
 
     def accept(self):
+        new_renders_folder = self.renders_input.text().strip()
+
         self.config["language"] = self.lang_selector.currentData()
         self.config["theme"] = self.theme_selector.currentData()
         self.config["recordings_folder"] = self.recordings_input.text().strip()
-        self.config["renders_folder"] = self.renders_input.text().strip()
+        self.config["renders_folder"] = new_renders_folder
         self.config["default_codec"] = self.codec_combo.currentData()
         self.config["notepad_path"] = self.text_editor_input.text().strip()
         self.config["gimp_path"] = self.gimp_input.text().strip()
@@ -154,8 +156,19 @@ class SettingsDialog(QDialog):
         save_config(self.config)
         apply_theme(QApplication.instance(), self.config["theme"])
 
-        # Заставляем главную таблицу перерисовать ячейки с новыми цветами
-        if hasattr(self.parent(), "update_table"):
-            self.parent().update_table()
+        # Перепривязываем пути игр в БД к новой папке VideoRenders
+        from database import relocate_games_root
+        relocate_games_root(new_renders_folder)
+
+        # Обновляем закешированные пути в комбобоксе игр и перерисовываем таблицу
+        parent = self.parent()
+        if parent:
+            if hasattr(parent, "load_games"):
+                current_idx = parent.game_selector.currentIndex()
+                parent.load_games()
+                if current_idx >= 0 and current_idx < parent.game_selector.count():
+                    parent.game_selector.setCurrentIndex(current_idx)
+            if hasattr(parent, "update_table"):
+                parent.update_table()
             
         super().accept()

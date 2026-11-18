@@ -536,6 +536,24 @@ def is_game_archived(game_id):
     # Если эпизоды когда-то были, но живых больше не осталось — это архив
     return active_episodes == 0
 
+def relocate_games_root(new_renders_folder: str):
+    """Переносит пути всех игр в новую корневую папку VideoRenders, сохраняя имя папки самой игры."""
+    if not new_renders_folder:
+        return
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT id, folder_path FROM games")
+        for game_id, old_path in cursor.fetchall():
+            if not old_path:
+                continue
+            game_dir_name = os.path.basename(os.path.normpath(old_path))
+            new_path = os.path.join(new_renders_folder, game_dir_name)
+            if os.path.normpath(old_path) != os.path.normpath(new_path):
+                cursor.execute(
+                    "UPDATE games SET folder_path = ? WHERE id = ?",
+                    (new_path, game_id)
+                )
+
 # Блок проверки: этот код выполнится только если запустить этот файл напрямую
 if __name__ == "__main__":
     init_db()
