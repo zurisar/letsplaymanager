@@ -128,6 +128,19 @@ def init_db():
                 settings_json TEXT DEFAULT '{}'
             )
         ''')
+    
+    # Таблица профилей транскодера
+    cursor.execute('''
+            CREATE TABLE IF NOT EXISTS transcode_profiles (
+                profile_key TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'ffmpeg',
+                video_args_json TEXT NOT NULL DEFAULT '[]',
+                audio_args_json TEXT NOT NULL DEFAULT '[]',
+                is_builtin INTEGER NOT NULL DEFAULT 0,
+                sort_order INTEGER NOT NULL DEFAULT 100
+            )
+        ''')
 
     conn.commit()
     conn.close()
@@ -619,6 +632,103 @@ def delete_plugin_record(plugin_id: str):
     with get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute("DELETE FROM plugins WHERE plugin_id = ?", (plugin_id,))
+
+DEFAULT_TRANSCODE_PROFILES = [
+    ("move_only", "profile_move_only", "move", [], [], 1, 10),
+    ("remux", "profile_remux", "ffmpeg", ["-c", "copy", "-movflags", "+faststart"], [], 1, 20),
+    ("amf_hevc", "profile_amf_hevc", "ffmpeg", ["-c:v", "hevc_amf", "-quality", "speed", "-rc", "cqp", "-qp_p", "22", "-qp_i", "22", "-movflags", "+faststart"], ["-c:a", "aac", "-b:a", "320k"], 1, 30),
+    ("amf_h264", "profile_amf_h264", "ffmpeg", ["-c:v", "h264_amf", "-quality", "speed", "-rc", "cqp", "-qp_p", "20", "-qp_i", "20", "-movflags", "+faststart"], ["-c:a", "aac", "-b:a", "320k"], 1, 40),
+    ("nvenc_hevc", "profile_nvenc_hevc", "ffmpeg", ["-c:v", "hevc_nvenc", "-preset", "p4", "-cq", "23", "-movflags", "+faststart"], ["-c:a", "aac", "-b:a", "320k"], 1, 50),
+    ("nvenc_h264", "profile_nvenc_h264", "ffmpeg", ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "21", "-movflags", "+faststart"], ["-c:a", "aac", "-b:a", "320k"], 1, 60),
+    ("cpu_x264", "profile_cpu_x264", "ffmpeg", ["-c:v", "libx264", "-preset", "fast", "-crf", "21", "-movflags", "+faststart"], ["-c:a", "aac", "-b:a", "320k"], 1, 70),
+    ("cpu_x265", "profile_cpu_x265", "ffmpeg", ["-c:v", "libx265", "-preset", "fast", "-crf", "23", "-movflags", "+faststart"], ["-c:a", "aac", "-b:a", "320k"], 1, 80),
+]
+
+def ensure_default_transcode_profiles():
+    """Заполняет таблицу стандартными профилями при первом запуске."""
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        for key, name, mode, v_args, a_args, is_builtin, order in DEFAULT_TRANSCODE_PROFILES:
+            cursor.execute('''
+                INSERT OR IGNORE INTO transcode_profiles
+                (profile_key, name, mode, video_args_json, audio_args_json, is_builtin, sort_order)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                key,
+                name,
+                mode,
+                json.dumps(v_args, ensure_ascii=False),
+                json.dumps(a_args, ensure_ascii=False),
+                is_builtin,
+                order,
+            ))
+
+def get_transcode_profiles() -> list[dict]:
+    """Возвращает все профили транскодирования (стандартные + пользовательские)."""
+    ensure_default_transcode_profiles()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT profile_key, name, mode, video_args_json, audio_args_json, is_builtin, sort_order
+            FROM transcode_profiles
+            ORDER BY sort_order ASC, rowid ASC
+        ''')
+        profiles = []
+        for key, name, mode, v_raw, a_raw, is_builtin, order in cursor.fetchall():
+            profiles.append({
+                "key": key,
+                "name": name,
+                "mode": mode,
+                "video_args": json.loads(v_raw) if v_raw else [],
+                "audio_args": json.loads(a_raw) if a_raw else [],
+                "is_builtin": bool(is_builtin),
+                "sort_order": order,
+            })
+        return profiles
+
+def save_custom_transcode_profile(
+    profile_key: str,
+    name: str,
+    video_args: list[str],
+    audio_args: list[str],
+    mode: str = "ffmpeg",
+    sort_order: int = 200,
+) -> None:
+    """Создаёт или обновляет пользовательский профиль (стандартные защищены от перезаписи)."""
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT is_builtin FROM transcode_profiles WHERE profile_key = ?", (profile_key,))
+        row = cursor.fetchone()
+        if row and row[0] == 1:
+            raise PermissionError("Стандартные профили нельзя изменять.")
+
+        cursor.execute('''
+            INSERT INTO transcode_profiles
+            (profile_key, name, mode, video_args_json, audio_args_json, is_builtin, sort_order)
+            VALUES (?, ?, ?, ?, ?, 0, ?)
+            ON CONFLICT(profile_key) DO UPDATE SET
+                name = excluded.name,
+                mode = excluded.mode,
+                video_args_json = excluded.video_args_json,
+                audio_args_json = excluded.audio_args_json,
+                sort_order = excluded.sort_order
+        ''', (
+            profile_key,
+            name,
+            mode,
+            json.dumps(video_args, ensure_ascii=False),
+            json.dumps(audio_args, ensure_ascii=False),
+            sort_order,
+        ))
+
+def delete_custom_transcode_profile(profile_key: str) -> None:
+    """Удаляет пользовательский профиль (стандартные защищены)."""
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "DELETE FROM transcode_profiles WHERE profile_key = ? AND is_builtin = 0",
+            (profile_key,)
+        )
 
 # Блок проверки: этот код выполнится только если запустить этот файл напрямую
 if __name__ == "__main__":
