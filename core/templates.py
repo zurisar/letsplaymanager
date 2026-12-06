@@ -210,12 +210,24 @@ class TemplateManager:
         with open(filepath, 'r', encoding='utf-8') as f:
             return '\n'.join(f.read().splitlines())
 
-    def render(self, template_name, data_dict, custom_folder=None):
+    def render(
+        self,
+        template_name,
+        data_dict,
+        custom_folder=None,
+        plugin_manager=None,
+        game_data=None,
+    ):
         main_tpl = self.read_template(template_name, custom_folder)
         if not main_tpl:
             return f"[Ошибка: Шаблон {template_name} не найден]"
 
-        context = SafeDict(data_dict)
+        merged_data = {}
+        if plugin_manager is not None and game_data is not None:
+            merged_data.update(plugin_manager.collect_template_vars(game_data))
+        merged_data.update(data_dict)
+
+        context = SafeDict(merged_data)
 
         if "{block_timecodes}" in main_tpl:
             timecodes_val = str(context.get("timecodes") or "").strip()

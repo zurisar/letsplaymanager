@@ -106,7 +106,7 @@ class PluginsDialog(QDialog):
             return
 
         self.settings_btn.setEnabled(bool(plugin.has_settings and plugin.is_enabled))
-        self.remove_btn.setEnabled(True)
+        self.remove_btn.setEnabled(not plugin.is_builtin)
 
     def on_item_changed(self, item: QTableWidgetItem):
         if item.column() != 0:
@@ -147,7 +147,7 @@ class PluginsDialog(QDialog):
     def on_remove_plugin(self):
         pid = self._get_selected_pid()
         plugin = self.pm.plugins.get(pid) if pid else None
-        if not plugin:
+        if not plugin or plugin.is_builtin:
             return
 
         reply = QMessageBox.question(

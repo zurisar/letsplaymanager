@@ -17,14 +17,18 @@ from PyQt6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
 from PyQt6.QtGui import (QColor, QAction, QIcon)
 
 # --- НАШИ МОДУЛИ ---
-from core.config import _, load_config, save_config, load_language, APP_VERSION, BASE_DIR, get_color, open_path, set_content_mode
+from core.config import (
+    _, load_config, save_config, load_language, APP_VERSION, BASE_DIR,
+    DEV_MODE, get_color, open_path, set_content_mode,
+)
 from core.ffmpeg_worker import FFmpegWorker, FileMoveWorker, get_tool_path
 from core.update_checker import UpdateCheckerThread
 from core.profile_manager import ProfileManager
 from core.templates import TemplateManager
 from core.deletion_manager import DeletionManager, DeleteMode
 from core.plugin_manager import (
-    SandboxedFS, SafeDBFacade, PluginUIHooks, PluginEventBus, AppContext, PluginManager
+    SandboxedFS, SafeNetFacade, SafeDBFacade, PluginUIHooks, PluginEventBus,
+    AppContext, PluginManager, BuiltinPluginIntegrityError,
 )
 from core.transcoder import TranscodeQueueManager
 
@@ -58,6 +62,7 @@ from gui.dialogs.transcoder_dialog import TranscoderDialog
 
 # --- ВИДЖЕТЫ ---
 from gui.widgets.episodes_table import EpisodesTableWidget
+from gui.widgets.game_details_panel import GameDetailsPanel
 
 class LetsPlayManager(QMainWindow):
     def __init__(self):
@@ -81,20 +86,40 @@ class LetsPlayManager(QMainWindow):
             self.setWindowIcon(QIcon(icon_path))
 
         # Инициализация плагинов
+        current_profile, _profile_id = self.pm.get_last_used_profile()
+        active_mode = (current_profile or {}).get("content_mode", "gaming")
+
         allowed_roots = [
             self.config.get("renders_folder", ""),
             self.config.get("recordings_folder", ""),
         ]
+        sandboxed_fs = SandboxedFS(allowed_roots)
         self.plugin_ctx = AppContext(
-            fs=SandboxedFS(allowed_roots),
+            fs=sandboxed_fs,
+            net=SafeNetFacade(sandboxed_fs),
             db=SafeDBFacade(),
             ui=PluginUIHooks(self),
             events=PluginEventBus(),
             translate=_,
             config=self.config,
         )
-        self.plugin_manager = PluginManager(self.plugin_ctx, APP_DATA_DIR)
-        self.plugin_manager.discover_and_load()
+        self.plugin_manager = PluginManager(
+            self.plugin_ctx,
+            user_data_dir=APP_DATA_DIR,
+            builtin_source_dir=os.path.join(BASE_DIR, "plugins"),
+            active_mode=active_mode,
+            dev_mode=DEV_MODE,
+        )
+        try:
+            self.plugin_manager.discover_and_load()
+        except BuiltinPluginIntegrityError as e:
+            logging.critical(f"Критическая ошибка целостности встроенных плагинов: {e}")
+            QMessageBox.critical(
+                self,
+                _("msg_title_error"),
+                f"{_('msg_integrity_error')}\n\n{e}",
+            )
+            sys.exit(1)
 
         # Центральный виджет (основа окна)
         central_widget = QWidget()
@@ -144,33 +169,11 @@ class LetsPlayManager(QMainWindow):
         # Добавляем верхнюю панель в главный вертикальный слой
         main_layout.addLayout(top_panel)
 
-        # --- ПАНЕЛЬ ИНСТРУМЕНТОВ ТЕКУЩЕЙ ИГРЫ ---
-        self.game_tools_panel = QHBoxLayout()
-        self.game_tools_panel.setContentsMargins(0, 0, 0, 10) # Отступ снизу
-        
-        self.ai_chat_btn = QPushButton(_("lbl_ai_chat"))
-        self.ai_chat_btn.setFixedWidth(200)
-        self.ai_chat_btn.clicked.connect(self.handle_ai_btn_click)
-
-        self.schedule_btn = QPushButton(f"📅 {_('btn_publish_calendar')}")
-        self.schedule_btn.setFixedWidth(200)
-        self.schedule_btn.clicked.connect(self.open_schedule)
-
-        self.steam_store_btn = QPushButton("🌐 Steam")
-        self.steam_store_btn.clicked.connect(self.open_steam_store)
-        self.steam_store_btn.setVisible(False) # Скрываем по умолчанию
-        
-        self.steam_play_btn = QPushButton(f"🎮 {_('btn_play')}")
-        self.steam_play_btn.clicked.connect(self.play_steam_game)
-        self.steam_play_btn.setVisible(False) # Скрываем по умолчанию
-
-        self.game_tools_panel.addWidget(self.ai_chat_btn)
-        self.game_tools_panel.addWidget(self.schedule_btn)
-        self.game_tools_panel.addWidget(self.steam_store_btn)
-        self.game_tools_panel.addWidget(self.steam_play_btn)
-        
-        self.game_tools_panel.addStretch() # Прижимаем кнопку влево
-        main_layout.addLayout(self.game_tools_panel)
+        # --- ПАНЕЛЬ ИНСТРУМЕНТОВ ТЕКУЩЕГО ПРОЕКТА ---
+        self.game_details_panel = GameDetailsPanel(self.config, self)
+        self.game_details_panel.ai_chat_clicked.connect(self.handle_ai_btn_click)
+        self.game_details_panel.schedule_clicked.connect(self.open_schedule)
+        main_layout.addWidget(self.game_details_panel)
 
         # --- 2–3. Блок таблицы эпизодов и нижней панели управления ---
         self.episodes_panel = EpisodesTableWidget(self.config, self)
@@ -370,77 +373,45 @@ class LetsPlayManager(QMainWindow):
     
     def edit_current_game(self):
         current_index = self.game_selector.currentIndex()
-        if current_index == -1: return
-        
+        if current_index == -1:
+            return
+
         game_name = self.game_selector.currentText()
         game_data = self.game_selector.itemData(current_index)
-        game_id = game_data['id']
-        folder = game_data['path']
-        old_steam_id = game_data.get('steam_id', '')
-        
-        # --- ВЫЗЫВАЕМ НОВЫЙ ОБЪЕДИНЕННЫЙ ДИАЛОГ ---
-        from gui.dialogs.game_dialog import GameDialog 
-        dialog = GameDialog(self, self.config, game_name=game_name, game_data=game_data)
-        
+        game_id = game_data["id"]
+
+        dialog = GameDialog(
+            self,
+            self.config,
+            game_name=game_name,
+            game_data=game_data,
+            plugin_manager=self.plugin_manager,
+        )
+
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            # --- ИСПОЛЬЗУЕМ НОВЫЙ МЕТОД СБОРА ДАННЫХ ---
             data = dialog.get_data()
-            
-            new_name = data.get('name', '').strip()
-            new_ai = data.get('ai_url', '').strip()
-            new_steam = data.get('steam_id', '').strip()
-            
-            # Извлекаем новые метаданные для шаблонов
-            desc_template = data.get("desc_template", "")
-            default_tags = data.get("default_tags", "")
-            
+            new_name = data.get("name", "").strip()
+            new_ai = data.get("ai_url", "").strip()
+
             if not new_name:
                 QMessageBox.warning(self, _("msg_title_error"), _("msg_game_name_cannot_be_empty"))
                 return
-                
-            # Если ввели/изменили Steam ID - скачиваем капсулу
-            if new_steam and new_steam != old_steam_id:
-                # --- Скачиваем капсулу через Steam API ---
-                import requests
-                api_url = f"https://store.steampowered.com/api/appdetails?appids={new_steam}"
-                try:
-                    # Сначала получаем JSON от Steam
-                    response = requests.get(api_url, timeout=5).json()
-                    
-                    # Проверяем, что игра найдена и запрос успешен
-                    if response and str(new_steam) in response and response[str(new_steam)].get("success"):
-                        # Достаем актуальную ссылку на картинку
-                        img_url = response[str(new_steam)]["data"]["header_image"]
-                        
-                        # Скачиваем саму картинку
-                        img_resp = requests.get(img_url, timeout=5)
-                        if img_resp.status_code == 200:
-                            img_path = os.path.join(folder, "steam_capsule.jpg")
-                            with open(img_path, 'wb') as f:
-                                f.write(img_resp.content)
-                            logging.info(f"Обложка Steam успешно скачана через API: {img_path}")
-                    else:
-                        logging.warning(f"Steam API не нашел игру с ID {new_steam}")
-                except Exception as e:
-                    logging.error(f"Ошибка при работе со Steam API: {e}")
-            
-            # Обновляем БД с учетом новых полей шаблонов
+
             update_game(
-                game_id=game_id, 
-                name=new_name, 
-                ai_url=new_ai, 
-                steam_id=new_steam,
+                game_id=game_id,
+                name=new_name,
+                ai_url=new_ai,
+                steam_id=game_data.get("steam_id", ""),
                 desc_template=data.get("desc_template", ""),
-                default_tags=data.get("default_tags", "")
+                default_tags=data.get("default_tags", ""),
             )
             update_game_playlists(game_id, data.get("playlists", {}))
-            
-            # Перезагружаем список игр и возвращаем фокус на ту же игру
+
+            self.plugin_manager.dispatch_game_saved(game_id, game_data, dialog)
+
             self.load_games()
-            
-            # Ищем нашу игру по ID, чтобы вернуть на нее выпадающий список
             for i in range(self.game_selector.count()):
-                if self.game_selector.itemData(i)['id'] == game_id:
+                if self.game_selector.itemData(i)["id"] == game_id:
                     self.game_selector.setCurrentIndex(i)
                     break
 
@@ -675,7 +646,7 @@ class LetsPlayManager(QMainWindow):
         self.add_game_btn.setText(_("btn_add_game"))
         self.edit_game_btn.setText(f"✏ {_('btn_edit')}")
         self.delete_game_btn.setText(f"🗑 {_('btn_delete_game')}")
-        self.schedule_btn.setText(f"📅 {_('btn_publish_calendar')}")
+        self.game_details_panel.retranslate_ui()
         self.menuBar().clear()
         self.setup_menu()
         self.episodes_panel.retranslate_ui()
@@ -916,30 +887,18 @@ class LetsPlayManager(QMainWindow):
 
     # Функция добавления новой игры
     def add_new_game(self):
-        # Если импорт GameDialog у тебя в начале файла, эту строку можно опустить
-        from gui.dialogs.game_dialog import GameDialog 
-        
-        dialog = GameDialog(self, self.config)
-        
+        dialog = GameDialog(self, self.config, plugin_manager=self.plugin_manager)
+
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            # --- ИСПОЛЬЗУЕМ НОВЫЙ МЕТОД СБОРА ДАННЫХ ---
             data = dialog.get_data()
-            
             name = data.get("name", "")
             folder = data.get("folder", "")
             ai_url = data.get("ai_url", "")
-            steam_id = data.get("steam_id", "")
-            
-            # Извлекаем новые метаданные
-            desc_template = data.get("desc_template", "")
-            default_tags = data.get("default_tags", "")
-            
-            
+
             if not name or not folder:
                 QMessageBox.warning(self, _("status_error"), _("msg_name_folder_game_need"))
                 return
-                
-            # Если папки еще нет на диске — создаем её автоматически
+
             if not os.path.exists(folder):
                 try:
                     os.makedirs(folder)
@@ -947,44 +906,20 @@ class LetsPlayManager(QMainWindow):
                 except Exception as e:
                     QMessageBox.critical(self, _("status_error"), f"{_('msg_cant_create_folder')}\n{e}")
                     return
-            
-            # --- Скачиваем капсулу через Steam API ---
-            if steam_id:
-                import requests
-                api_url = f"https://store.steampowered.com/api/appdetails?appids={steam_id}"
-                try:
-                    # Сначала получаем JSON от Steam
-                    response = requests.get(api_url, timeout=5).json()
-                    
-                    # Проверяем, что игра найдена и запрос успешен
-                    if response and str(steam_id) in response and response[str(steam_id)].get("success"):
-                        # Достаем актуальную ссылку на картинку
-                        img_url = response[str(steam_id)]["data"]["header_image"]
-                        
-                        # Скачиваем саму картинку
-                        img_resp = requests.get(img_url, timeout=5)
-                        if img_resp.status_code == 200:
-                            img_path = os.path.join(folder, "steam_capsule.jpg")
-                            with open(img_path, 'wb') as f:
-                                f.write(img_resp.content)
-                            logging.info(f"Обложка Steam успешно скачана через API: {img_path}")
-                    else:
-                        logging.warning(f"Steam API не нашел игру с ID {steam_id}")
-                except Exception as e:
-                    logging.error(f"Ошибка при работе со Steam API: {e}")
-            
-            # Сохраняем в БД с новыми параметрами шаблонов
-            new_game_id = add_game(
-                name=name, 
-                folder_path=folder, 
-                ai_url=ai_url, 
-                steam_id=steam_id,
-                desc_template=data.get("desc_template", ""),
-                default_tags=data.get("default_tags", "")
-            ) 
 
+            new_game_id = add_game(
+                name=name,
+                folder_path=folder,
+                ai_url=ai_url,
+                steam_id="",
+                desc_template=data.get("desc_template", ""),
+                default_tags=data.get("default_tags", ""),
+            )
             update_game_playlists(new_game_id, data.get("playlists", {}))
-            
+
+            saved_game_data = {"id": new_game_id, "path": folder, **data}
+            self.plugin_manager.dispatch_game_saved(new_game_id, saved_game_data, dialog)
+
             self.load_games()
             self.game_selector.setCurrentIndex(self.game_selector.count() - 1)
 
@@ -1016,31 +951,19 @@ class LetsPlayManager(QMainWindow):
     def update_table(self):
         current_index = self.game_selector.currentIndex()
         if current_index == -1:
+            self.game_details_panel.update_game(None)
             return
 
-        self.ai_chat_btn.setVisible(True)
         game_data = self.game_selector.itemData(current_index)
         game_id = game_data["id"]
         folder_path = game_data["path"]
-        ai_url = game_data.get("ai_url", "")
-        current_theme = self.config.get("theme", "dark")
 
         # Блокировка архивов
         self.episodes_panel.set_archived(is_game_archived(game_id))
 
-        # Подсветка кнопки ИИ
-        if ai_url:
-            self.ai_chat_btn.setText(_("lbl_ai_chat_open"))
-            bg_hex = get_color("deleted_folder", current_theme).name()
-            self.ai_chat_btn.setStyleSheet(f"background-color: {bg_hex}; font-weight: bold;")
-        else:
-            self.ai_chat_btn.setText(_("lbl_ai_chat_add"))
-            self.ai_chat_btn.setStyleSheet("")
-
-        # Кнопки Steam
-        steam_id = game_data.get("steam_id", "")
-        self.steam_store_btn.setVisible(bool(steam_id))
-        self.steam_play_btn.setVisible(bool(steam_id))
+        # Обновляем панель деталей и даём плагинам добавить свои кнопки
+        self.game_details_panel.update_game(game_data)
+        self.plugin_manager.dispatch_game_selected(self.game_details_panel, game_data)
 
         # Синхронизируем папки на диске с БД (и переводим planned -> draft при появлении видео)
         if os.path.exists(folder_path):
@@ -1227,6 +1150,11 @@ class LetsPlayManager(QMainWindow):
             # Сохраняем в файл json
             save_config(self.config)
 
+            self.plugin_ctx.fs.update_roots([
+                self.config.get("renders_folder", ""),
+                self.config.get("recordings_folder", ""),
+            ])
+
             # ЗАГРУЖАЕМ НОВЫЙ СЛОВАРЬ В ПАМЯТЬ
             load_language(self.config["language"])
 
@@ -1237,13 +1165,21 @@ class LetsPlayManager(QMainWindow):
             self.update_table()
 
     def open_profile_settings(self):
-        # Нам нужен экземпляр ProfileManager для передачи в диалог
         dialog = ProfileSettingsDialog(self, self.pm)
         dialog.exec()
+
+        current_profile, _profile_id = self.pm.get_last_used_profile()
+        new_mode = (current_profile or {}).get("content_mode", "gaming")
+        set_content_mode(new_mode, (current_profile or {}).get("custom_terms"))
+
+        if self.plugin_manager.reload_for_mode(new_mode):
+            self.retranslate_ui()
+            self.update_table()
 
     def open_plugins_dialog(self):
             dlg = PluginsDialog(self, self.config, self.plugin_manager)
             dlg.exec()
+            self.update_table()
 
     def open_metadata_dialog(self, ep_id, ep_number):
         current_index = self.game_selector.currentIndex()
@@ -1315,7 +1251,12 @@ class LetsPlayManager(QMainWindow):
         
         # Генерируем текст через шаблонизатор
         tm = TemplateManager(self.config)
-        text_to_copy = tm.render("publish_video.tpl", raw_data)
+        text_to_copy = tm.render(
+            "publish_video.tpl",
+            raw_data,
+            plugin_manager=self.plugin_manager,
+            game_data=game_data,
+        )
         
         # Отправляем в буфер обмена
         QApplication.clipboard().setText(text_to_copy)

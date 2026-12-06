@@ -7,16 +7,17 @@ from core.config import _
 from core.templates import TemplateManager  # Проверь путь к templates.py
 
 class GameDialog(QDialog):
-    def __init__(self, parent, config, game_name="", game_data=None):
+    def __init__(self, parent, config, game_name="", game_data=None, plugin_manager=None):
         super().__init__(parent)
         self.config = config
+        self.plugin_manager = plugin_manager
         self.is_edit_mode = bool(game_data)
         self.game_data = game_data or {}
-        
+
         title = f"{_('title_edit_action')}: {game_name}" if self.is_edit_mode else _("title_add_new_game")
         self.setWindowTitle(title)
         self.resize(600, 480)
-        
+
         self.setup_ui(game_name)
 
     def setup_ui(self, game_name):
@@ -25,14 +26,14 @@ class GameDialog(QDialog):
         
         # --- ВКЛАДКА 1: Основные настройки ---
         tab_general = QWidget()
-        general_layout = QFormLayout(tab_general)
-        general_layout.setContentsMargins(15, 15, 15, 15)
-        general_layout.setSpacing(15)
+        self.general_layout = QFormLayout(tab_general)
+        self.general_layout.setContentsMargins(15, 15, 15, 15)
+        self.general_layout.setSpacing(15)
         
         self.name_input = QLineEdit(game_name)
         if not self.is_edit_mode:
             self.name_input.textChanged.connect(self.update_folder_path)
-        general_layout.addRow(_("lbl_game_name"), self.name_input)
+        self.general_layout.addRow(_("lbl_game_name"), self.name_input)
         
         # Поле папки отображается только при добавлении новой игры
         if not self.is_edit_mode:
@@ -42,15 +43,11 @@ class GameDialog(QDialog):
             self.folder_btn.clicked.connect(self.browse_folder)
             folder_layout.addWidget(self.folder_input)
             folder_layout.addWidget(self.folder_btn)
-            general_layout.addRow(_("lbl_game_folder"), folder_layout)
+            self.general_layout.addRow(_("lbl_game_folder"), folder_layout)
         
         self.ai_url_input = QLineEdit(self.game_data.get('ai_url', ''))
         self.ai_url_input.setPlaceholderText("https://chatgpt.com/...")
-        general_layout.addRow(_("lbl_ai_chat_link"), self.ai_url_input)
-        
-        self.steam_input = QLineEdit(self.game_data.get('steam_id', ''))
-        self.steam_input.setPlaceholderText(_("placeholder_steam_id"))
-        general_layout.addRow(_("lbl_steam_id"), self.steam_input)
+        self.general_layout.addRow(_("lbl_ai_chat_link"), self.ai_url_input)
         
         # --- ВКЛАДКА 2: Метаданные (Для шаблонов описаний) ---
         tab_meta = QWidget()
@@ -118,6 +115,10 @@ class GameDialog(QDialog):
         btn_layout.addWidget(cancel_btn)
         main_layout.addLayout(btn_layout)
 
+        # --- Инциализация плагинов ---
+        if self.plugin_manager:
+            self.plugin_manager.dispatch_game_dialog_init(self, self.game_data)
+
     def copy_ai_game_prompt(self):
         game_name = self.name_input.text().strip()
         if not game_name:
@@ -177,7 +178,6 @@ class GameDialog(QDialog):
         data = {
             "name": self.name_input.text().strip(),
             "ai_url": self.ai_url_input.text().strip(),
-            "steam_id": self.steam_input.text().strip(),
             "desc_template": self.desc_template_input.toPlainText().strip(),
             "default_tags": self.tags_input.text().strip(),
             "playlists": playlists
@@ -185,3 +185,7 @@ class GameDialog(QDialog):
         if not self.is_edit_mode:
             data["folder"] = self.folder_input.text().strip()
         return data
+    
+    def add_general_field(self, label: str, widget: QWidget) -> None:
+        """Позволяет плагинам добавлять поля на первую вкладку настроек проекта."""
+        self.general_layout.addRow(label, widget)

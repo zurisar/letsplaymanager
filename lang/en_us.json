@@ -441,5 +441,6 @@
     "menu_plan_episode": "Plan {E_nom}",
     "title_plan_episode": "Plan {E_nom}",
     "placeholder_planned_ep_title": "{E_nom} title (optional)",
-    "msg_episode_already_exists": "A {e_nom} with this number already exists!"
+    "msg_episode_already_exists": "A {e_nom} with this number already exists!",
+    "msg_integrity_error": "Application files are corrupted. Please reinstall the application."
 }

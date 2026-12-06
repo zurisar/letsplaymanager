@@ -1,8 +1,15 @@
 import builtins
+import importlib
 import logging
 import os
 import shutil
+import sys
 import types
+import hashlib
+import webbrowser
+from urllib.parse import urlparse
+import requests
+from core.builtin_hashes import BUILTIN_PLUGIN_HASHES
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
@@ -119,6 +126,12 @@ class ExampleHelloPlugin(BasePlugin):
 '''
 
 
+# --- СПИСОК ВСТРОЕННЫХ ПЛАГИНОВ ---
+
+BUILTIN_PLUGIN_MODULES: tuple[str, ...] = (
+    "plugins.steam_integration",
+)
+
 # --- 1. ПЕСОЧНИЦА ФАЙЛОВОЙ СИСТЕМЫ И ИМПОРТОВ ---
 
 class SandboxedFS:
@@ -155,6 +168,11 @@ class SandboxedFS:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding=encoding)
 
+    def write_bytes(self, path: str | Path, content: bytes) -> None:
+        p = self._validate(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(content)
+
 
 _safe_os = types.ModuleType("os")
 _safe_os.name, _safe_os.sep, _safe_os.linesep = os.name, os.sep, os.linesep
@@ -168,6 +186,11 @@ FORBIDDEN_MODULES = {
     "urllib", "http", "requests", "sys", "importlib", "database", "builtins"
 }
 
+ALLOWED_URL_SCHEMES = ("https", "steam")
+ALLOWED_NET_SCHEMES = ("https",)
+
+class BuiltinPluginIntegrityError(RuntimeError):
+    """Критическая ошибка целостности встроенных плагинов."""
 
 def _make_guarded_import():
     orig_import = builtins.__import__
@@ -190,6 +213,7 @@ def _make_guarded_import():
 class SafeDBFacade:
     """Белый список методов БД."""
     get_games = staticmethod(db.get_games)
+    update_game_cover = staticmethod(db.update_game_cover)
     get_episodes = staticmethod(db.get_episodes)
     get_episode_metadata = staticmethod(db.get_episode_metadata)
     update_episode_metadata_full = staticmethod(db.update_episode_metadata_full)
@@ -198,6 +222,43 @@ class SafeDBFacade:
     get_shorts = staticmethod(db.get_shorts)
     update_short_field = staticmethod(db.update_short_field)
 
+class SafeNetFacade:
+    """Контролируемая прослойка сетевых запросов для плагинов (только HTTPS)."""
+
+    def __init__(self, fs: SandboxedFS):
+        self._fs = fs
+
+    def _validate_url(self, url: str) -> str:
+        parsed = urlparse(url.strip())
+        if parsed.scheme.lower() not in ALLOWED_NET_SCHEMES or not parsed.netloc:
+            raise ValueError(f"Песочница LPM: запрещённый URL '{url}' (разрешён только HTTPS).")
+        return url.strip()
+
+    def get_json(self, url: str, timeout: int = 8) -> dict | list:
+        safe_url = self._validate_url(url)
+        resp = requests.get(safe_url, timeout=min(timeout, 15))
+        resp.raise_for_status()
+        return resp.json()
+
+    def download_file(
+        self,
+        url: str,
+        dest_path: str | Path,
+        timeout: int = 10,
+        max_size_mb: int = 15,
+    ) -> bool:
+        safe_url = self._validate_url(url)
+        max_bytes = max_size_mb * 1024 * 1024
+        with requests.get(safe_url, timeout=min(timeout, 20), stream=True) as resp:
+            resp.raise_for_status()
+            buf = bytearray()
+            for chunk in resp.iter_content(chunk_size=65536):
+                if chunk:
+                    buf.extend(chunk)
+                    if len(buf) > max_bytes:
+                        raise ValueError(f"Песочница LPM: превышен лимит размера файла ({max_size_mb} МБ).")
+        self._fs.write_bytes(dest_path, bytes(buf))
+        return True
 
 class PluginEventBus(QObject):
     episode_added = pyqtSignal(int, str)      # ep_id, ep_folder
@@ -233,17 +294,32 @@ class PluginUIHooks:
     def show_dialog(self, dialog: QDialog) -> int:
         dialog.setParent(self._mw, dialog.windowFlags())
         return dialog.exec()
+    
+    def open_url(self, url: str) -> bool:
+        """Открывает ссылку в системе, разрешены только схемы из ALLOWED_URL_SCHEMES."""
+        parsed = urlparse(url.strip())
+        if parsed.scheme.lower() not in ALLOWED_URL_SCHEMES:
+            logging.warning(f"[PLUGINS] Заблокировано открытие URL с запрещённой схемой: {url}")
+            return False
+        return webbrowser.open(url.strip())
 
 
 @dataclass
 class AppContext:
     fs: SandboxedFS
+    net: SafeNetFacade
     db: SafeDBFacade
     ui: PluginUIHooks
     events: PluginEventBus
     translate: Callable[[str], str]
     config: dict
 
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 class BasePlugin(ABC):
     plugin_id: str = ""
@@ -251,6 +327,8 @@ class BasePlugin(ABC):
     version: str = "1.0"
     description: str = ""
     has_settings: bool = False
+    supported_modes: list[str] | None = None  # None = доступен во всех режимах
+    is_builtin: bool = False
 
     def __init__(self, ctx: AppContext):
         self.ctx = ctx
@@ -263,6 +341,17 @@ class BasePlugin(ABC):
         if self.plugin_id:
             db.save_plugin_settings_db(self.plugin_id, self.settings)
 
+    def get_game_extra(self, game_id: int) -> dict:
+        """Возвращает изолированный словарь extra_data проекта только для текущего плагина."""
+        if not self.plugin_id:
+            return {}
+        return db.get_game_extra_data(game_id, self.plugin_id)
+
+    def set_game_extra(self, game_id: int, data: dict) -> None:
+        """Сохраняет изолированный словарь extra_data проекта только для текущего плагина."""
+        if self.plugin_id:
+            db.set_game_extra_data(game_id, self.plugin_id, data)
+
     @abstractmethod
     def on_enable(self) -> None:
         pass
@@ -273,14 +362,44 @@ class BasePlugin(ABC):
     def open_settings(self, parent: QWidget | None = None) -> None:
         pass
 
+    # --- Хуки расширения UI и шаблонов ---
+
+    def on_game_dialog_init(self, dialog: QDialog, game_data: dict) -> None:
+        pass
+
+    def on_game_saved(self, game_id: int, game_data: dict, dialog: QDialog) -> None:
+        pass
+
+    def on_game_selected(self, panel: QWidget, game_data: dict) -> None:
+        pass
+
+    def get_template_vars(self, game_data: dict) -> dict[str, str]:
+        return {}
+
 
 # --- 3. ЗАГРУЗЧИК И МЕНЕДЖЕР ПЛАГИНОВ ---
 
 class PluginManager:
-    def __init__(self, ctx: AppContext, user_data_dir: str | Path):
+    def __init__(
+        self,
+        ctx: AppContext,
+        user_data_dir: str | Path,
+        builtin_source_dir: str | Path,
+        active_mode: str = "gaming",
+        dev_mode: bool = False,
+    ):
         self.ctx = ctx
         self.plugins_dir = Path(user_data_dir) / "plugins"
+        self.builtin_source_dir = Path(builtin_source_dir)
+        self.active_mode = active_mode or "gaming"
+        self.dev_mode = dev_mode
         self.plugins: dict[str, BasePlugin] = {}
+
+    def _is_mode_supported(self, plugin_cls: type[BasePlugin]) -> bool:
+        modes = getattr(plugin_cls, "supported_modes", None)
+        if not modes:
+            return True
+        return self.active_mode in modes
 
     def _ensure_plugins_dir(self) -> None:
         """Если папки plugins в Моих документах ещё нет — создаёт её и кладёт пример плагина."""
@@ -289,20 +408,67 @@ class PluginManager:
             example_path = self.plugins_dir / "example_hello.py"
             example_path.write_text(DEFAULT_EXAMPLE_PLUGIN.strip() + "\n", encoding="utf-8")
 
+    def _sync_builtin_plugins(self) -> None:
+        """
+        Проверяет целостность эталонных встроенных плагинов в корне программы
+        и синхронизирует их копии в пользовательской папке plugins.
+        """
+        self.plugins_dir.mkdir(parents=True, exist_ok=True)
+
+        for filename, expected_hash in BUILTIN_PLUGIN_HASHES.items():
+            src = self.builtin_source_dir / filename
+            if not src.is_file():
+                raise BuiltinPluginIntegrityError(
+                    f"Отсутствует встроенный плагин: {src}"
+                )
+
+            src_hash = _sha256_file(src)
+            if not self.dev_mode:
+                if not expected_hash or src_hash != expected_hash.lower():
+                    raise BuiltinPluginIntegrityError(
+                        f"Нарушена целостность встроенного плагина: {filename}"
+                    )
+
+            dest = self.plugins_dir / filename
+            if not dest.is_file() or _sha256_file(dest) != src_hash:
+                shutil.copy2(src, dest)
+                logging.info(f"[PLUGINS] Синхронизирован встроенный плагин: {filename}")
+
     def discover_and_load(self) -> None:
         self.plugins.clear()
         self._ensure_plugins_dir()
+        self._sync_builtin_plugins()
         db_state = db.get_plugins_state()
 
         for item in sorted(self.plugins_dir.iterdir()):
             if item.is_file() and item.suffix == ".py" and not item.name.startswith("_"):
-                self._load_file(item, db_state=db_state, raise_errors=False)
+                is_builtin = item.name in BUILTIN_PLUGIN_HASHES
+                self._load_file(item, db_state=db_state, is_builtin=is_builtin, raise_errors=False)
+
+    def reload_for_mode(self, new_mode: str) -> bool:
+        """Перезагружает плагины при смене типа (режима) профиля. Возвращает True, если режим изменился."""
+        normalized = new_mode or "gaming"
+        if normalized == self.active_mode:
+            return False
+
+        for plugin in list(self.plugins.values()):
+            if plugin.is_enabled:
+                try:
+                    plugin.on_disable()
+                except Exception as e:
+                    logging.error(f"[PLUGINS] Ошибка on_disable при смене режима в '{plugin.plugin_id}': {e}")
+                plugin.is_enabled = False
+
+        self.active_mode = normalized
+        self.discover_and_load()
+        return True
 
     def _load_file(
         self,
         path: Path,
         db_state: dict[str, dict],
-        raise_errors: bool = False
+        is_builtin: bool = False,
+        raise_errors: bool = False,
     ) -> BasePlugin | None:
         mod_name = f"lpm_plugin_{path.stem}"
         try:
@@ -327,6 +493,13 @@ class PluginManager:
             if not plugin_cls:
                 return None
 
+            if not self._is_mode_supported(plugin_cls):
+                logging.info(
+                    f"[PLUGINS] Пропуск '{plugin_cls.plugin_id or path.stem}': "
+                    f"режим '{self.active_mode}' не входит в {plugin_cls.supported_modes}."
+                )
+                return None
+
             pid = plugin_cls.plugin_id or path.stem
             if pid in self.plugins:
                 logging.warning(f"Плагин с ID '{pid}' ({path.name}) уже зарегистрирован, пропуск.")
@@ -335,12 +508,13 @@ class PluginManager:
             instance = plugin_cls(self.ctx)
             instance.plugin_id = pid
             instance.file_path = path
+            instance.is_builtin = is_builtin
 
             saved = db_state.get(pid)
             if saved is None:
                 should_enable = True
                 instance.settings = {}
-                db.upsert_plugin_record(pid, True, False, str(path))
+                db.upsert_plugin_record(pid, True, is_builtin, str(path))
             else:
                 should_enable = saved["is_enabled"]
                 instance.settings = dict(saved["settings"])
@@ -380,7 +554,7 @@ class PluginManager:
             raise FileExistsError(f"Файл '{src.name}' уже существует в папке плагинов.")
         shutil.copy2(src, dest)
         try:
-            plugin = self._load_file(dest, db_state={}, raise_errors=True)
+            plugin = self._load_file(dest, db_state={}, is_builtin=False, raise_errors=True)
         except Exception:
             dest.unlink(missing_ok=True)
             raise
@@ -392,7 +566,7 @@ class PluginManager:
     def uninstall_plugin(self, pid: str) -> None:
         """Выключает плагин, удаляет запись из БД и .py файл из папки plugins."""
         plugin = self.plugins.get(pid)
-        if not plugin:
+        if not plugin or plugin.is_builtin:
             return
         if plugin.is_enabled:
             plugin.on_disable()
@@ -400,3 +574,40 @@ class PluginManager:
             plugin.file_path.unlink(missing_ok=True)
         db.delete_plugin_record(pid)
         del self.plugins[pid]
+
+    # --- Диспетчеры хуков ---
+
+    def _active_plugins(self):
+        return [p for p in self.plugins.values() if p.is_enabled]
+
+    def dispatch_game_dialog_init(self, dialog: QDialog, game_data: dict) -> None:
+        for plugin in self._active_plugins():
+            try:
+                plugin.on_game_dialog_init(dialog, game_data)
+            except Exception as e:
+                logging.error(f"[PLUGINS] Ошибка on_game_dialog_init в '{plugin.plugin_id}': {e}", exc_info=True)
+
+    def dispatch_game_saved(self, game_id: int, game_data: dict, dialog: QDialog) -> None:
+        for plugin in self._active_plugins():
+            try:
+                plugin.on_game_saved(game_id, game_data, dialog)
+            except Exception as e:
+                logging.error(f"[PLUGINS] Ошибка on_game_saved в '{plugin.plugin_id}': {e}", exc_info=True)
+
+    def dispatch_game_selected(self, panel: QWidget, game_data: dict) -> None:
+        for plugin in self._active_plugins():
+            try:
+                plugin.on_game_selected(panel, game_data)
+            except Exception as e:
+                logging.error(f"[PLUGINS] Ошибка on_game_selected в '{plugin.plugin_id}': {e}", exc_info=True)
+
+    def collect_template_vars(self, game_data: dict) -> dict[str, str]:
+        result: dict[str, str] = {}
+        for plugin in self._active_plugins():
+            try:
+                extra = plugin.get_template_vars(game_data)
+                if isinstance(extra, dict):
+                    result.update(extra)
+            except Exception as e:
+                logging.error(f"[PLUGINS] Ошибка get_template_vars в '{plugin.plugin_id}': {e}", exc_info=True)
+        return result

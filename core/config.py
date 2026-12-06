@@ -16,6 +16,7 @@ import database
 from database import APP_DATA_DIR, IS_SANDBOX
 
 APP_VERSION = "0.8.2"
+DEV_MODE = True
 
 # Теперь config.py лежит в папке core, поэтому BASE_DIR это папка уровнем выше
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

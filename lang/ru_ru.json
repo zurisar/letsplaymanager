@@ -445,6 +445,7 @@
     "menu_plan_episode": "Запланировать {e_acc}",
     "title_plan_episode": "Запланировать {e_acc}",
     "placeholder_planned_ep_title": "Название {e_gen} (необязательно)",
-    "msg_episode_already_exists": "{E_nom} с таким номером уже существует!"
+    "msg_episode_already_exists": "{E_nom} с таким номером уже существует!",
+    "msg_integrity_error": "Файлы программы повреждены. Пожалуйста, переустановите приложение."
     
 }
