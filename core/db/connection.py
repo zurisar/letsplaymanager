@@ -3,7 +3,13 @@ import sqlite3
 from contextlib import contextmanager
 
 DOCUMENTS_DIR = os.path.join(os.path.expanduser("~"), "Documents")
-APP_DATA_DIR = os.path.join(DOCUMENTS_DIR, "LetsPlayManager")
+_CUSTOM_DATA_DIR = os.environ.get("LPM_DATA_DIR", "").strip()
+IS_SANDBOX = bool(_CUSTOM_DATA_DIR)
+APP_DATA_DIR = (
+    os.path.abspath(_CUSTOM_DATA_DIR)
+    if IS_SANDBOX
+    else os.path.join(DOCUMENTS_DIR, "LetsPlayManager")
+)
 os.makedirs(APP_DATA_DIR, exist_ok=True)
 
 db_path = os.path.join(APP_DATA_DIR, "letsplay.db")

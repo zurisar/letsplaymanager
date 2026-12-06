@@ -2,11 +2,12 @@ import os
 import uuid
 from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QListWidget, 
                              QPushButton, QLabel, QLineEdit, QFileDialog, QMessageBox, QWidget,
-                             QTabWidget, QTextEdit, QFormLayout, QPlainTextEdit)
+                             QTabWidget, QTextEdit, QFormLayout, QPlainTextEdit, QComboBox)
 from PyQt6.QtGui import QPixmap, QImage, QPainter, QPainterPath
 from PyQt6.QtCore import Qt
 from database import APP_DATA_DIR
-from core.config import _
+from core.config import _, set_content_mode, get_current_language
+from core.terminology import get_preset_choices
 
 class ProfileSettingsDialog(QDialog):
     def __init__(self, parent, profile_manager):
@@ -98,7 +99,30 @@ class ProfileSettingsDialog(QDialog):
         self.input_id.setStyleSheet("background-color: #f0f0f0; color: #555;")
         form_layout.addRow(_("lbl_profile_id"), self.input_id)
 
+        # Режим контента (терминология)
+        self.mode_combo = QComboBox()
+        for mode_key, mode_label in get_preset_choices(get_current_language()):
+            self.mode_combo.addItem(mode_label, userData=mode_key)
+        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
+        form_layout.addRow(_("lbl_content_mode", "Формат контента:"), self.mode_combo)
+
+        # Поля для режима "Свои названия"
+        self.custom_terms_widget = QWidget()
+        custom_form = QFormLayout(self.custom_terms_widget)
+        custom_form.setContentsMargins(0, 5, 0, 0)
+        custom_form.setSpacing(10)
+
+        self.input_custom_project = QLineEdit()
+        self.input_custom_project.setPlaceholderText(_("placeholder_custom_project", "Например: Подкаст"))
+        custom_form.addRow(_("lbl_custom_project", "Раздел (вместо «Игра»):"), self.input_custom_project)
+
+        self.input_custom_episode = QLineEdit()
+        self.input_custom_episode.setPlaceholderText(_("placeholder_custom_episode", "Например: Выпуск"))
+        custom_form.addRow(_("lbl_custom_episode", "Элемент (вместо «Эпизод»):"), self.input_custom_episode)
+
+        self.custom_terms_widget.setVisible(False)
         general_layout.addLayout(form_layout)
+        general_layout.addWidget(self.custom_terms_widget)
         
         general_layout.addStretch()
 
@@ -213,6 +237,15 @@ class ProfileSettingsDialog(QDialog):
         # Загружаем метаданные (если их нет, вернется пустая строка)
         self.input_channel_links.setPlainText(p_data.get("channel_links", ""))
         self.input_global_desc.setPlainText(p_data.get("global_desc", ""))
+
+        mode = p_data.get("content_mode", "gaming")
+        idx = self.mode_combo.findData(mode)
+        self.mode_combo.setCurrentIndex(idx if idx != -1 else 0)
+
+        ct = p_data.get("custom_terms") or {}
+        self.input_custom_project.setText(ct.get("project", ""))
+        self.input_custom_episode.setText(ct.get("episode", ""))
+        self._on_mode_changed()
         
         # Профиль по умолчанию нельзя переименовать или удалить
         is_default = (p_id == "default")
@@ -232,6 +265,13 @@ class ProfileSettingsDialog(QDialog):
         self.input_name.setText("")
         self.input_name.setReadOnly(False)
         self.set_avatar_pixmap("")
+
+        self.mode_combo.setCurrentIndex(0)
+        self.input_custom_project.clear()
+        self.input_custom_episode.clear()
+        self._on_mode_changed()
+        self.input_channel_links.clear()
+        self.input_global_desc.clear()
 
     def choose_avatar(self):
         file_path, _ = QFileDialog.getOpenFileName(self, _("msg_choose_avatar"), "", f"{_('filter_images')} (*.png *.jpg *.jpeg)")
@@ -269,42 +309,74 @@ class ProfileSettingsDialog(QDialog):
         if not name:
             QMessageBox.warning(self, _("msg_title_error"), _("msg_profile_error_empty_name"))
             return
-            
+
+        content_mode = self.mode_combo.currentData() or "gaming"
+        custom_terms = {}
+        if content_mode == "custom":
+            custom_project = self.input_custom_project.text().strip()
+            custom_episode = self.input_custom_episode.text().strip()
+            if not custom_project or not custom_episode:
+                QMessageBox.warning(
+                    self,
+                    _("msg_title_error"),
+                    _("msg_custom_terms_required", "Укажите оба названия для пользовательского режима!"),
+                )
+                return
+            custom_terms = {"project": custom_project, "episode": custom_episode}
+
         # Физическое сохранение аватара (сжатие до 128x128)
         final_avatar_path = ""
         if self.pending_avatar:
             img = QImage(self.pending_avatar)
-            scaled_img = img.scaled(128, 128, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            scaled_img = img.scaled(
+                128, 128,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
             final_avatar_path = os.path.join(APP_DATA_DIR, f"avatar_{self.current_id}.jpg")
             scaled_img.save(final_avatar_path, "JPG", 90)
         elif not self.is_creating_new:
-            # Если мы редактируем и не меняли аватар, оставляем старый путь
             old_data = self.pm.get_profile(self.current_id)
             final_avatar_path = old_data.get("avatar_path", "")
 
         if self.is_creating_new:
-            self.pm.add_profile_with_id(self.current_id, name, final_avatar_path)
+            self.pm.add_profile_with_id(
+                self.current_id, name, final_avatar_path,
+                content_mode=content_mode, custom_terms=custom_terms,
+            )
         else:
-            self.pm.edit_profile(self.current_id, name=name, avatar_path=final_avatar_path)
-            
-        # Записываем текстовые поля напрямую в словарь профиля и сохраняем на диск
+            self.pm.edit_profile(
+                self.current_id, name=name, avatar_path=final_avatar_path,
+                content_mode=content_mode, custom_terms=custom_terms,
+            )
+
+        # Фиксируем все поля профиля в реестре и сохраняем на диск
         if self.current_id in self.pm.data.get("profiles", {}):
-            self.pm.data["profiles"][self.current_id]["channel_links"] = channel_links
-            self.pm.data["profiles"][self.current_id]["global_desc"] = global_desc
+            prof = self.pm.data["profiles"][self.current_id]
+            prof["channel_links"] = channel_links
+            prof["global_desc"] = global_desc
+            prof["content_mode"] = content_mode
+            prof["custom_terms"] = custom_terms
             self.pm.save()
 
         self.pending_avatar = None
         self.load_profiles_list()
-        
-        # Выделяем только что сохраненный профиль
+
         for i in range(self.profile_list.count()):
             item = self.profile_list.item(i)
             if item.data(Qt.ItemDataRole.UserRole) == self.current_id:
-                item.setSelected(True)
+                self.profile_list.setCurrentItem(item)
                 break
-                
-        QMessageBox.information(self, _("msg_title_success"), _("msg_profile_success_profile_saved"))
 
+        if self.current_id == self.pm.data.get("last_used_profile", "default"):
+            set_content_mode(content_mode, custom_terms)
+            if hasattr(self.parent(), "retranslate_ui"):
+                self.parent().retranslate_ui()
+            if hasattr(self.parent(), "update_table"):
+                self.parent().update_table()
+
+        QMessageBox.information(self, _("msg_title_success"), _("msg_profile_success_profile_saved"))
+        
     def delete_current_profile(self):
         if not self.current_id or self.current_id == "default": return
         
@@ -324,3 +396,7 @@ class ProfileSettingsDialog(QDialog):
             self.pm.delete_profile(self.current_id)
             self.load_profiles_list()
             self.right_panel.setEnabled(False)
+
+    def _on_mode_changed(self):
+        is_custom = self.mode_combo.currentData() == "custom"
+        self.custom_terms_widget.setVisible(is_custom)

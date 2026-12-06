@@ -52,6 +52,18 @@ class ProfileManager:
                 self._save(data)
         # ------------------------------------------
 
+        # Миграция профилей 0.8.x -> добавление content_mode и custom_terms
+        migrated = False
+        for p_id, p_data in data.get("profiles", {}).items():
+            if "content_mode" not in p_data:
+                p_data["content_mode"] = "gaming"
+                migrated = True
+            if "custom_terms" not in p_data:
+                p_data["custom_terms"] = {}
+                migrated = True
+        if migrated:
+            self._save(data)
+
         return data
 
     def _save(self, data):
@@ -82,25 +94,32 @@ class ProfileManager:
 
     # --- CRUD ОПЕРАЦИИ ДЛЯ ПРОФИЛЕЙ ---
 
-    def create_profile(self, name, avatar_path=""):
-        """Генерирует уникальный ID профиля и привязывает к нему новые файлы"""
+    def create_profile(self, name, avatar_path="", content_mode="gaming", custom_terms=None):
+        """Генерирует уникальный ID профиля и привязывает к нему новые файлы."""
         profile_id = "profile_" + uuid.uuid4().hex[:8]
         self.data["profiles"][profile_id] = {
             "name": name,
             "avatar_path": avatar_path,
             "config_file": f"config_{profile_id}.json",
-            "db_file": f"letsplay_{profile_id}.db"
+            "db_file": f"letsplay_{profile_id}.db",
+            "content_mode": content_mode or "gaming",
+            "custom_terms": dict(custom_terms) if isinstance(custom_terms, dict) else {},
         }
         self.save()
         return profile_id
 
-    def edit_profile(self, profile_id, name=None, avatar_path=None):
-        """Обновляет имя и/или аватарку существующего профиля"""
+    def edit_profile(self, profile_id, name=None, avatar_path=None, content_mode=None, custom_terms=None):
+        """Обновляет поля существующего профиля."""
         if profile_id in self.data["profiles"]:
+            prof = self.data["profiles"][profile_id]
             if name is not None:
-                self.data["profiles"][profile_id]["name"] = name
+                prof["name"] = name
             if avatar_path is not None:
-                self.data["profiles"][profile_id]["avatar_path"] = avatar_path
+                prof["avatar_path"] = avatar_path
+            if content_mode is not None:
+                prof["content_mode"] = content_mode
+            if custom_terms is not None:
+                prof["custom_terms"] = dict(custom_terms)
             self.save()
             return True
         return False
@@ -141,12 +160,14 @@ class ProfileManager:
         """Возвращает новый ID, но еще не записывает его в реестр"""
         return "profile_" + uuid.uuid4().hex[:8]
 
-    def add_profile_with_id(self, profile_id, name, avatar_path=""):
-        """Добавляет профиль с заранее сгенерированным ID"""
+    def add_profile_with_id(self, profile_id, name, avatar_path="", content_mode="gaming", custom_terms=None):
+        """Добавляет профиль с заранее сгенерированным ID."""
         self.data["profiles"][profile_id] = {
             "name": name,
             "avatar_path": avatar_path,
             "config_file": f"config_{profile_id}.json",
-            "db_file": f"letsplay_{profile_id}.db"
+            "db_file": f"letsplay_{profile_id}.db",
+            "content_mode": content_mode or "gaming",
+            "custom_terms": dict(custom_terms) if isinstance(custom_terms, dict) else {},
         }
         self.save()

@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
 from PyQt6.QtGui import (QColor, QAction, QIcon)
 
 # --- НАШИ МОДУЛИ ---
-from core.config import _, load_config, save_config, load_language, APP_VERSION, BASE_DIR, get_color, open_path
+from core.config import _, load_config, save_config, load_language, APP_VERSION, BASE_DIR, get_color, open_path, set_content_mode
 from core.ffmpeg_worker import FFmpegWorker, FileMoveWorker, get_tool_path
 from core.update_checker import UpdateCheckerThread
 from core.profile_manager import ProfileManager
@@ -35,7 +35,8 @@ from database import (
     update_game_ai_url, update_episode_publish_date, update_upload_url,
     mark_episode_deleted, delete_game_full, update_game, check_unpublished_shorts,
     is_game_archived, update_episode_metadata_full, get_episode_metadata,
-    get_game_playlists, update_game_playlists, refresh_published_statuses, APP_DATA_DIR
+    get_game_playlists, update_game_playlists, refresh_published_statuses, APP_DATA_DIR,
+    IS_SANDBOX
 )
 
 # --- ОКНА (ДИАЛОГИ) ---
@@ -70,7 +71,8 @@ class LetsPlayManager(QMainWindow):
         load_language(self.config.get("language", "ru_ru"))
         
         # Настройки самого окна
-        self.setWindowTitle(_("app_title"))
+        title_suffix = " [SANDBOX]" if IS_SANDBOX else ""
+        self.setWindowTitle(f"{_('app_title')}{title_suffix}")
         self.setMinimumSize(1280, 720)
         self._restore_window_geometry()
 
@@ -108,7 +110,8 @@ class LetsPlayManager(QMainWindow):
         # Горизонтальный слой (элементы идут слева направо)
         top_panel = QHBoxLayout()
 
-        top_panel.addWidget(QLabel(_("lbl_select_game")))
+        self.select_game_lbl = QLabel(_("lbl_select_game"))
+        top_panel.addWidget(self.select_game_lbl)
 
         # Выпадающий список (теперь без заглушек)
         self.game_selector = QComboBox()
@@ -666,8 +669,15 @@ class LetsPlayManager(QMainWindow):
             self.update_table()
 
     def retranslate_ui(self):
-        self.setWindowTitle(_("app_title"))
+        title_suffix = " [SANDBOX]" if IS_SANDBOX else ""
+        self.setWindowTitle(f"{_('app_title')}{title_suffix}")
+        self.select_game_lbl.setText(_("lbl_select_game"))
         self.add_game_btn.setText(_("btn_add_game"))
+        self.edit_game_btn.setText(f"✏ {_('btn_edit')}")
+        self.delete_game_btn.setText(f"🗑 {_('btn_delete_game')}")
+        self.schedule_btn.setText(f"📅 {_('btn_publish_calendar')}")
+        self.menuBar().clear()
+        self.setup_menu()
         self.episodes_panel.retranslate_ui()
 
     def _probe_and_save_video_meta(self, ep_id: int, video_file: str) -> tuple[str, str]:

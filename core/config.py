@@ -13,13 +13,13 @@ from PyQt6.QtCore import Qt
 
 # Импортируем сам модуль database, чтобы брать из него динамический db_path
 import database
-from database import APP_DATA_DIR
+from database import APP_DATA_DIR, IS_SANDBOX
 
 APP_VERSION = "0.8.2"
 
 # Теперь config.py лежит в папке core, поэтому BASE_DIR это папка уровнем выше
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LOG_FILE = os.path.join(BASE_DIR, 'run.log')
+LOG_FILE = os.path.join(APP_DATA_DIR if IS_SANDBOX else BASE_DIR, "run.log")
 
 # --- НАСТРОЙКА ЛОГИРОВАНИЯ ---
 def setup_logging():
@@ -105,26 +105,60 @@ def save_config(config, config_filename="config.json"):
     with open(config_path, 'w', encoding='utf-8') as f:
         json.dump(config, f, indent=4, ensure_ascii=False)
 
-# --- ЛОКАЛИЗАЦИЯ ---
+# --- ЛОКАЛИЗАЦИЯ И ТЕРМИНОЛОГИЯ ---
+from core.terminology import build_term_map
+
 TRANSLATIONS = {}
+CURRENT_LANG = "ru_ru"
+CURRENT_CONTENT_MODE = "gaming"
+CURRENT_CUSTOM_TERMS = {}
+ACTIVE_TERMS = build_term_map(CURRENT_CONTENT_MODE, CURRENT_LANG)
+
+
+class _SafeFormatDict(dict):
+    def __missing__(self, key):
+        return "{" + key + "}"
+
+
+def set_content_mode(mode: str = "gaming", custom_terms: dict | None = None):
+    """Устанавливает пресет терминологии активного профиля."""
+    global CURRENT_CONTENT_MODE, CURRENT_CUSTOM_TERMS, ACTIVE_TERMS
+    CURRENT_CONTENT_MODE = mode or "gaming"
+    CURRENT_CUSTOM_TERMS = dict(custom_terms) if isinstance(custom_terms, dict) else {}
+    ACTIVE_TERMS = build_term_map(CURRENT_CONTENT_MODE, CURRENT_LANG, CURRENT_CUSTOM_TERMS)
+
+
+def get_current_language() -> str:
+    return CURRENT_LANG
+
 
 def load_language(lang_code):
-    global TRANSLATIONS
-    if getattr(sys, 'frozen', False):
+    global TRANSLATIONS, CURRENT_LANG, ACTIVE_TERMS
+    CURRENT_LANG = lang_code or "ru_ru"
+    if getattr(sys, "frozen", False):
         base_path = os.path.dirname(sys.executable)
     else:
         base_path = BASE_DIR
-        
-    lang_path = os.path.join(base_path, "lang", f"{lang_code}.json")
-    
+
+    lang_path = os.path.join(base_path, "lang", f"{CURRENT_LANG}.json")
+
     if os.path.exists(lang_path):
-        with open(lang_path, 'r', encoding='utf-8') as f:
+        with open(lang_path, "r", encoding="utf-8") as f:
             TRANSLATIONS = json.load(f)
     else:
         TRANSLATIONS = {}
 
+    ACTIVE_TERMS = build_term_map(CURRENT_CONTENT_MODE, CURRENT_LANG, CURRENT_CUSTOM_TERMS)
+
+
 def _(key, default_text=""):
-    return TRANSLATIONS.get(key, default_text or key)
+    text = TRANSLATIONS.get(key, default_text or key)
+    if "{" in text and ACTIVE_TERMS:
+        try:
+            return text.format_map(_SafeFormatDict(ACTIVE_TERMS))
+        except ValueError:
+            return text
+    return text
 
 
 # --- ТЕМЫ ОФОРМЛЕНИЯ ---
