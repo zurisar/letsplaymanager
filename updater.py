@@ -1,6 +1,28 @@
 import sqlite3
 import logging
 
+def _ver(value: str) -> tuple[int, ...]:
+    """Версия в сравниваемый кортеж: "0.10" -> (0, 10). Битые части считаются нулём."""
+    parts = []
+    for chunk in str(value or "0").split("."):
+        digits = "".join(ch for ch in chunk if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts) or (0,)
+
+# profile_key -> метаданные встроенного профиля (пользовательские сюда не попадают)
+BUILTIN_PROFILE_META = {
+    "move_only":  {"sort_order": 10, "ext": "",     "hwaccel": "none",  "description": "profile_move_only_desc"},
+    "remux":      {"sort_order": 20, "ext": "",     "hwaccel": "none",  "description": "profile_remux_desc"},
+    "amf_hevc":   {"sort_order": 30, "ext": ".mp4", "hwaccel": "amf",   "description": "profile_amf_hevc_desc"},
+    "amf_h264":   {"sort_order": 35, "ext": ".mp4", "hwaccel": "amf",   "description": "profile_amf_h264_desc"},
+    "nvenc_hevc": {"sort_order": 40, "ext": ".mp4", "hwaccel": "nvenc", "description": "profile_nvenc_hevc_desc"},
+    "nvenc_h264": {"sort_order": 45, "ext": ".mp4", "hwaccel": "nvenc", "description": "profile_nvenc_h264_desc"},
+    "vaapi_hevc": {"sort_order": 50, "ext": ".mp4", "hwaccel": "vaapi", "description": "profile_vaapi_hevc_desc"},
+    "vaapi_h264": {"sort_order": 55, "ext": ".mp4", "hwaccel": "vaapi", "description": "profile_vaapi_h264_desc"},
+    "cpu_x264":   {"sort_order": 60, "ext": ".mp4", "hwaccel": "none",  "description": "profile_cpu_x264_desc"},
+    "cpu_x265":   {"sort_order": 65, "ext": ".mp4", "hwaccel": "none",  "description": "profile_cpu_x265_desc"},
+}
+
 def apply_migrations(db_path, old_version, new_version):
     """
     Применяет миграции к базе данных в зависимости от версии.
@@ -10,7 +32,7 @@ def apply_migrations(db_path, old_version, new_version):
 
     try:
         # --- МИГРАЦИЯ ДО ВЕРСИИ 0.3 ---
-        if old_version < "0.3":
+        if _ver(old_version) < _ver("0.3"):
             logging.info(f"Запуск обновления БД: с {old_version} до 0.3...")
             
             # Получаем список существующих колонок в таблице games
@@ -27,11 +49,9 @@ def apply_migrations(db_path, old_version, new_version):
                 
             conn.commit()
             logging.info("База данных успешно обновлена до версии 0.3")
-            
-        # В будущем здесь будут блоки: if old_version < "0.4": ...
 
         # --- МИГРАЦИЯ ДО ВЕРСИИ 0.4 ---
-        if old_version < "0.4":
+        if _ver(old_version) < _ver("0.4"):
             logging.info(f"Запуск обновления БД: с {old_version} до 0.4...")
             cursor.execute("PRAGMA table_info(episodes)")
             columns = [row[1] for row in cursor.fetchall()]
@@ -40,14 +60,14 @@ def apply_migrations(db_path, old_version, new_version):
             conn.commit()
 
         # --- МИГРАЦИЯ ДО ВЕРСИИ 0.5 (Шортсы) ---
-        if old_version < "0.5":
+        if _ver(old_version) < _ver("0.5"):
             logging.info(f"Запуск обновления БД: с {old_version} до 0.5 (Создание таблиц Shorts)...")
             # Просто вызываем init_db, так как мы добавили туда IF NOT EXISTS
             from database import init_db
             init_db()
 
         # --- МИГРАЦИЯ ДО ВЕРСИИ 0.7 (Шаблоны и метаданные) ---
-        if old_version < "0.7":
+        if _ver(old_version) < _ver("0.7"):
             logging.info(f"Запуск обновления БД: с {old_version} до 0.7...")
 
             cursor.execute('''
@@ -94,6 +114,43 @@ def apply_migrations(db_path, old_version, new_version):
             conn.commit()
             logging.info("База данных успешно обновлена до версии 0.7")
 
+        # --- МИГРАЦИЯ ДО ВЕРСИИ 0.9 (Профили кодирования, Transcoder 2.0) ---
+        if _ver(old_version) < _ver("0.9"):
+            logging.info(f"Запуск обновления БД: с {old_version} до 0.9...")
+
+            # На случай БД, где transcode_profiles ещё не создана
+            from database import init_db
+            init_db()
+
+            cursor.execute("PRAGMA table_info(transcode_profiles)")
+            prof_cols = [row[1] for row in cursor.fetchall()]
+
+            if prof_cols:
+                if "ext" not in prof_cols:
+                    cursor.execute("ALTER TABLE transcode_profiles ADD COLUMN ext TEXT DEFAULT ''")
+                if "hwaccel" not in prof_cols:
+                    cursor.execute("ALTER TABLE transcode_profiles ADD COLUMN hwaccel TEXT DEFAULT 'none'")
+                if "description" not in prof_cols:
+                    cursor.execute("ALTER TABLE transcode_profiles ADD COLUMN description TEXT DEFAULT ''")
+                if "filter_args_json" not in prof_cols:
+                    cursor.execute(
+                        "ALTER TABLE transcode_profiles "
+                        "ADD COLUMN filter_args_json TEXT NOT NULL DEFAULT '[]'"
+                    )
+
+                # Порядок и метаданные встроенных профилей — наши, правим всегда
+                for key, meta in BUILTIN_PROFILE_META.items():
+                    cursor.execute(
+                        "UPDATE transcode_profiles "
+                        "   SET sort_order = ?, ext = ?, hwaccel = ?, description = ? "
+                        " WHERE profile_key = ? AND is_builtin = 1",
+                        (meta["sort_order"], meta["ext"], meta["hwaccel"],
+                         meta["description"], key),
+                    )
+
+            conn.commit()
+            logging.info("База данных успешно обновлена до версии 0.9")
+            
     except Exception as e:
         logging.error(f"Критическая ошибка при обновлении БД: {e}")
         conn.rollback() # Откатываем изменения в случае сбоя

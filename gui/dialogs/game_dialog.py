@@ -130,8 +130,12 @@ class GameDialog(QDialog):
             self.name_input.setFocus()
             return
 
-        draft_desc = self.desc_template_input.toPlainText().strip() or "(не указано — опиши игру самостоятельно)"
-        draft_tags = self.tags_input.text().strip() or "(не указаны)"
+        draft_desc = self.desc_template_input.toPlainText().strip() or _(
+            "ai_prompt_no_desc", "(не указано — опиши игру самостоятельно)"
+        )
+        draft_tags = self.tags_input.text().strip() or _(
+            "ai_prompt_no_tags", "(не указаны)"
+        )
 
         tpl_manager = TemplateManager(self.config)
         prompt_text = tpl_manager.render("ai_game_init.tpl", {

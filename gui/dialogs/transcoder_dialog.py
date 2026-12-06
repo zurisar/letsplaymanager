@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (
 from core.config import _
 from core.transcoder import (
     TranscodeQueueManager, TranscodeTask, TaskStatus,
-    get_all_profiles, get_profile_by_key
+    get_all_profiles, get_profile_by_key, get_profile_output_ext,
 )
 
 
@@ -134,14 +134,32 @@ class TranscoderDialog(QDialog):
         self.table.itemSelectionChanged.connect(self._update_buttons)
         layout.addWidget(self.table)
 
+        # Общий прогресс очереди
+        overall_layout = QHBoxLayout()
+        self.overall_label = QLabel(_("lbl_overall_progress").format(done=0, total=0))
+        self.overall_pbar = QProgressBar()
+        self.overall_pbar.setRange(0, 100)
+        self.overall_pbar.setValue(0)
+        self.overall_pbar.setFixedHeight(16)
+        overall_layout.addWidget(self.overall_label)
+        overall_layout.addWidget(self.overall_pbar, 1)
+        layout.addLayout(overall_layout)
+
         btn_layout = QHBoxLayout()
 
         self.add_btn = QPushButton(f"➕ {_('btn_add_files')}")
         self.add_btn.clicked.connect(self.on_add_files)
 
+        self.pause_btn = QPushButton(f"⏸️ {_('btn_pause_queue')}")
+        self.pause_btn.clicked.connect(self.on_toggle_pause)
+
         self.cancel_btn = QPushButton(f"⏹️ {_('btn_cancel_task')}")
         self.cancel_btn.setEnabled(False)
         self.cancel_btn.clicked.connect(self.on_cancel_task)
+
+        self.cancel_all_btn = QPushButton(f"🛑 {_('btn_cancel_all')}")
+        self.cancel_all_btn.setEnabled(False)
+        self.cancel_all_btn.clicked.connect(self.on_cancel_all)
 
         self.retry_btn = QPushButton(f"🔄 {_('btn_retry_task')}")
         self.retry_btn.setEnabled(False)
@@ -158,7 +176,9 @@ class TranscoderDialog(QDialog):
         close_btn.clicked.connect(self.hide)
 
         btn_layout.addWidget(self.add_btn)
+        btn_layout.addWidget(self.pause_btn)
         btn_layout.addWidget(self.cancel_btn)
+        btn_layout.addWidget(self.cancel_all_btn)
         btn_layout.addWidget(self.retry_btn)
         btn_layout.addWidget(self.log_btn)
         btn_layout.addWidget(self.clear_btn)
@@ -169,6 +189,7 @@ class TranscoderDialog(QDialog):
         # Подписка на сигналы менеджера очереди
         self.qm.queue_updated.connect(self.refresh_table)
         self.qm.task_progress.connect(self.on_task_progress)
+        self.qm.task_stats.connect(self.on_task_stats)
 
         self.refresh_table()
 
@@ -204,7 +225,7 @@ class TranscoderDialog(QDialog):
             pbar.setValue(task.progress)
             pbar.setTextVisible(True)
 
-            spd_eta = f"{task.speed}  ETA: {task.eta}".strip() if (task.speed or task.eta) else "—"
+            spd_eta = self._format_stats(task.speed, task.fps, task.eta)
             spd_item = QTableWidgetItem(spd_eta)
             spd_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
 
@@ -219,9 +240,32 @@ class TranscoderDialog(QDialog):
             self.table.setItem(row, 4, status_item)
 
             if task.task_id == selected_id:
-                self.table.selectRow(row)
+                self.table.setCurrentCell(row, 0)
 
         self._update_buttons()
+        self._update_overall_bar()
+
+    def _format_stats(self, speed: str, fps: float, eta: str) -> str:
+        parts = [p for p in (speed, f"{fps:.0f} fps" if fps else "", f"ETA {eta}" if eta else "") if p]
+        return "  ·  ".join(parts) if parts else "—"
+
+    def _update_overall_bar(self):
+        done, total = self.qm.overall_progress()
+        self.overall_label.setText(_("lbl_overall_progress").format(done=done, total=total))
+        if total == 0:
+            self.overall_pbar.setValue(0)
+        else:
+            # Учитываем процент текущей активной задачи для плавности общего бара
+            running_frac = sum(
+                t.progress / 100.0 for t in self.qm.tasks if t.status == TaskStatus.RUNNING
+            )
+            self.overall_pbar.setValue(int(((done + running_frac) / total) * 100))
+
+        self.cancel_all_btn.setEnabled(self.qm.has_active_tasks)
+        if self.qm.is_paused:
+            self.pause_btn.setText(f"▶️ {_('btn_resume_queue')}")
+        else:
+            self.pause_btn.setText(f"⏸️ {_('btn_pause_queue')}")
 
     def on_task_progress(self, task_id: str, percent: int, speed: str, eta: str):
         for row in range(self.table.rowCount()):
@@ -230,13 +274,31 @@ class TranscoderDialog(QDialog):
                 pbar = self.table.cellWidget(row, 2)
                 if isinstance(pbar, QProgressBar):
                     pbar.setValue(percent)
+                break
+        self._update_overall_bar()
+
+    def on_task_stats(self, task_id: str, snap):
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 0)
+            if item and item.data(Qt.ItemDataRole.UserRole) == task_id:
                 spd_item = self.table.item(row, 3)
                 if spd_item:
-                    spd_item.setText(f"{speed}  ETA: {eta}".strip() if (speed or eta) else "—")
+                    spd_item.setText(self._format_stats(snap.speed_text, snap.fps, snap.eta_text))
                 break
 
+    def on_toggle_pause(self):
+        if self.qm.is_paused:
+            self.qm.resume()
+        else:
+            self.qm.pause()
+        self._update_overall_bar()
+
+    def on_cancel_all(self):
+        self.qm.cancel_all()
+
     def _get_selected_task_id(self) -> str | None:
-        row = self.table.currentRow()
+        rows = self.table.selectionModel().selectedRows()
+        row = rows[0].row() if rows else self.table.currentRow()
         if row < 0:
             return None
         item = self.table.item(row, 0)
@@ -266,7 +328,8 @@ class TranscoderDialog(QDialog):
                 directory, filename = os.path.split(filepath)
                 name_no_ext, _ext = os.path.splitext(filename)
                 suffix = f" ({bitrate}M)" if bitrate else " (transcoded)"
-                out_path = os.path.join(directory, f"{name_no_ext}{suffix}.mp4")
+                out_ext = get_profile_output_ext(prof_key, filepath)
+                out_path = os.path.join(directory, f"{name_no_ext}{suffix}{out_ext}")
 
                 task = TranscodeTask(
                     title=filename,
@@ -301,7 +364,7 @@ class TranscoderDialog(QDialog):
 
         text_edit = QTextEdit()
         text_edit.setReadOnly(True)
-        text_edit.setPlainText("\n".join(task.logs) if task.logs else task.error_message)
+        text_edit.setPlainText("\n".join(task.logs) if task.logs else task.error_message or "—")
         layout.addWidget(text_edit)
 
         close_btn = QPushButton(_("btn_close"))

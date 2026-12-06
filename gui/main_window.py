@@ -26,6 +26,7 @@ from core.deletion_manager import DeletionManager, DeleteMode
 from core.plugin_manager import (
     SandboxedFS, SafeDBFacade, PluginUIHooks, PluginEventBus, AppContext, PluginManager
 )
+from core.transcoder import TranscodeQueueManager
 
 from database import (add_game, get_games, add_episode_if_not_exists, 
                       get_episodes, get_uploads, toggle_upload, update_episode_metadata,
@@ -50,6 +51,7 @@ from gui.dialogs.select_episode_dialog import SelectEpisodeDialog
 from gui.dialogs.profile_settings_dialog import ProfileSettingsDialog
 from gui.dialogs.episode_metadata_dialog import EpisodeMetadataDialog
 from gui.dialogs.plugins_dialog import PluginsDialog
+from gui.dialogs.transcoder_dialog import TranscoderDialog
 
 class LetsPlayManager(QMainWindow):
     def __init__(self):
@@ -189,7 +191,7 @@ class LetsPlayManager(QMainWindow):
         self.add_episode_btn = QPushButton(_("btn_add_episode"))
         self.add_episode_btn.clicked.connect(self.show_add_episode_dialog)
         self.render_btn = QPushButton(_("btn_compress"))
-        self.render_btn.clicked.connect(self.show_compress_dialog)
+        self.render_btn.clicked.connect(self.open_transcoder_dialog)
 
         bottom_panel.addWidget(self.add_episode_btn)
         bottom_panel.addWidget(self.render_btn)
@@ -248,7 +250,7 @@ class LetsPlayManager(QMainWindow):
         tools_menu = self.menu_bar.addMenu(_("menu_tools"))
         
         transcoder_act = QAction(_("menu_transcoder"), self)
-        transcoder_act.triggered.connect(self.show_compress_dialog)
+        transcoder_act.triggered.connect(self.open_transcoder_dialog)
         tools_menu.addAction(transcoder_act)
         
         schedule_act = QAction(_("menu_publish_calendar"), self)
@@ -707,43 +709,41 @@ class LetsPlayManager(QMainWindow):
             "YouTube", "RuTube"
         ])
 
-    def show_compress_dialog(self):
-        dialog = CompressDialog(self, self.config)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            input_file = dialog.filepath
-            # Забираем кодек и число битрейта
-            codec = dialog.codec_selector.currentData()
-            bitrate_num = dialog.bitrate_selector.currentText()
-            
-            bitrate = bitrate_num + "M"
-            # Буфер обычно делают в 1-2 раза больше битрейта для стабильности
-            bufsize = str(int(bitrate_num) * 2) + "M" 
-            
-            directory, filename_with_ext = os.path.split(input_file)
-            filename_no_ext, ext = os.path.splitext(filename_with_ext)
-            out_filename = f"{filename_no_ext} (lowbitrate {bitrate}).mp4"
-            output_file = os.path.join(directory, out_filename)
+    def get_transcode_queue(self) -> TranscodeQueueManager:
+        """Возвращает единый менеджер очереди транскодирования (ленивая инициализация)."""
+        if not hasattr(self, "_transcode_queue") or self._transcode_queue is None:
+            self._transcode_queue = TranscodeQueueManager(self)
+        return self._transcode_queue
 
-            # Обновленная команда с жесткими рамками для видеокарты
-            cmd = [get_tool_path('ffmpeg'), '-y', '-i', input_file, 
-                   '-c:v', codec, 
-                   '-b:v', bitrate, 
-                   '-maxrate', bitrate, 
-                   '-bufsize', bufsize,
-                   '-c:a', 'aac', '-b:a', '192k', 
-                   output_file]
-            
-            # Запускаем нашего воркера и показываем уже готовое окно логов
-            self.worker = FFmpegWorker(cmd)
-            self.progress_dialog = ProgressDialog(self)
-            
-            self.worker.progress.connect(self.progress_dialog.append_log)
-            # Для сжатия можно использовать тот же обработчик on_ffmpeg_finished
-            self.worker.finished.connect(self.on_ffmpeg_finished)
-            
-            self.worker.start()
-            self.progress_dialog.exec()
+    def open_transcoder_dialog(self):
+        """Открывает немодальное окно очереди транскодирования."""
+        qm = self.get_transcode_queue()
+        if not hasattr(self, "_transcoder_dialog") or self._transcoder_dialog is None:
+            self._transcoder_dialog = TranscoderDialog(self, self.config, qm)
+        self._transcoder_dialog.show()
+        self._transcoder_dialog.raise_()
+        self._transcoder_dialog.activateWindow()
 
+    def closeEvent(self, event):
+        qm = getattr(self, "_transcode_queue", None)
+        if qm is not None and qm.has_active_tasks:
+            reply = QMessageBox.question(
+                self,
+                _("msg_title_confirm"),
+                _("msg_confirm_close_transcoding"),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            qm.shutdown()
+
+        dlg = getattr(self, "_transcoder_dialog", None)
+        if dlg is not None:
+            dlg.close()
+        event.accept()
+        
     def show_add_episode_dialog(self):
         games = get_games()
         current_index = self.game_selector.currentIndex()

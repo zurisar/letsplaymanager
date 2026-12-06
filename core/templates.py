@@ -211,25 +211,28 @@ class TemplateManager:
             return '\n'.join(f.read().splitlines())
 
     def render(self, template_name, data_dict, custom_folder=None):
-        context = SafeDict(data_dict)
-        
-        if context.get("timecodes", "").strip():
-            tc_tpl = self.read_template("_timecodes.tpl", custom_folder)
-            context["block_timecodes"] = tc_tpl.format(**context) if tc_tpl else context["timecodes"]
-        else:
-            context["block_timecodes"] = ""
-            
-        links_tpl = self.read_template("_links.tpl", custom_folder)
-        context["block_links"] = links_tpl.format(**context) if links_tpl else ""
-        
         main_tpl = self.read_template(template_name, custom_folder)
         if not main_tpl:
             return f"[Ошибка: Шаблон {template_name} не найден]"
-            
-        final_text = main_tpl.format(**context)
-        
+
+        context = SafeDict(data_dict)
+
+        if "{block_timecodes}" in main_tpl:
+            timecodes_val = str(context.get("timecodes") or "").strip()
+            if timecodes_val:
+                tc_tpl = self.read_template("_timecodes.tpl", custom_folder)
+                context["block_timecodes"] = tc_tpl.format_map(context) if tc_tpl else timecodes_val
+            else:
+                context["block_timecodes"] = ""
+
+        if "{block_links}" in main_tpl:
+            links_tpl = self.read_template("_links.tpl", custom_folder)
+            context["block_links"] = links_tpl.format_map(context) if links_tpl else ""
+
+        final_text = main_tpl.format_map(context)
+
         while "\n\n\n" in final_text:
             final_text = final_text.replace("\n\n\n", "\n\n")
-            
+
         return final_text.strip()
     

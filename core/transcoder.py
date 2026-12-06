@@ -1,13 +1,17 @@
 import os
-import re
 import shutil
-import subprocess
 import time
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
+
 from PyQt6.QtCore import QObject, QThread, pyqtSignal
+
 from core.config import BASE_DIR, _
+from core.ffmpeg_process import (
+    FFmpegProcess, FFprobeProcess, MediaInfo, ProgressSnapshot,
+    format_command, get_tool_path, probe_media,  # get_tool_path реэкспортируется для совместимости
+)
 import database as db
 
 
@@ -33,11 +37,24 @@ class TaskStatus(str, Enum):
 
 
 def get_all_profiles() -> list[dict]:
-    """Возвращает профили из БД с локализованным display_name только для встроенных."""
     profiles = db.get_transcode_profiles()
     for p in profiles:
-        p["display_name"] = _(p["name"]) if p["is_builtin"] else p["name"]
+        p["display_name"] = _(p["name"]) if p.get("is_builtin") else p["name"]
+        desc = p.get("description") or ""
+        p["display_description"] = _(desc) if p.get("is_builtin") and desc else desc
     return profiles
+
+
+def get_profile_output_ext(profile_key: str, source_path: str = "", fallback: str = ".mp4") -> str:
+    """Расширение выходного файла: из профиля, иначе из исходника, иначе .mp4."""
+    ext = (get_profile_by_key(profile_key).get("ext") or "").strip()
+    if ext:
+        return ext if ext.startswith(".") else "." + ext
+    if source_path:
+        src_ext = os.path.splitext(source_path)[1].lower()
+        if src_ext:
+            return src_ext
+    return fallback
 
 
 def get_profile_by_key(profile_key: str) -> dict:
@@ -59,32 +76,49 @@ def get_profile_by_key(profile_key: str) -> dict:
         "is_builtin": True,
     }
 
+def get_vaapi_device() -> str:
+    """Render-узел для VAAPI. Пустая строка, если устройств нет (обычно Windows/macOS)."""
+    override = os.environ.get("LPM_VAAPI_DEVICE", "").strip()
+    if override:
+        return override
+    for pattern in ("/dev/dri/renderD*", "/dev/dri/card*"):
+        found = sorted(glob.glob(pattern))
+        if found:
+            return found[0]
+    return ""
+
+
+def profile_requirement_error(profile: dict) -> str:
+    """i18n-ключ ошибки, если профиль физически не может работать здесь. '' — всё ок."""
+    video_args = profile.get("video_args") or []
+    if profile.get("hwaccel") == "vaapi":
+        if "-vaapi_device" not in video_args and not get_vaapi_device():
+            return "err_vaapi_unavailable"
+    return ""
 
 def get_media_duration(filepath: str) -> float:
-    """Определяет длительность медиафайла в секундах через ffprobe."""
-    if not os.path.exists(filepath):
-        return 0.0
-    cmd = [
-        get_tool_path("ffprobe"),
-        "-v", "error",
-        "-show_entries", "format=duration",
-        "-of", "default=noprint_wrappers=1:nokey=1",
-        filepath,
-    ]
-    try:
-        res = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="ignore",
-            creationflags=_subprocess_flags(),
-            timeout=15,
-        )
-        val = res.stdout.strip()
-        return float(val) if val else 0.0
-    except Exception:
-        return 0.0
+    """Совместимость: длительность через ffprobe (синхронно, для одного файла)."""
+    info = probe_media(filepath)
+    return info.duration if info else 0.0
+
+
+RATE_CONTROL_ARGS = frozenset({
+    "-b:v", "-maxrate", "-minrate", "-bufsize", "-crf", "-cq", "-qp",
+    "-qp_i", "-qp_p", "-qscale:v", "-q:v", "-rc", "-global_quality",
+})
+
+
+def _strip_rate_control(args: list[str]) -> list[str]:
+    """Убирает управление битрейтом из профиля: все флаги из набора принимают значение."""
+    out: list[str] = []
+    i = 0
+    while i < len(args):
+        if args[i] in RATE_CONTROL_ARGS:
+            i += 2
+            continue
+        out.append(args[i])
+        i += 1
+    return out
 
 
 def build_ffmpeg_command(
@@ -93,39 +127,31 @@ def build_ffmpeg_command(
     profile_key: str = "remux",
     bitrate_mbps: int | None = None,
     custom_args: list[str] | None = None,
+    info: MediaInfo | None = None,
 ) -> list[str]:
-    """Собирает CLI-команду FFmpeg из профиля БД и опциональных переопределений."""
-    cmd = [get_tool_path("ffmpeg"), "-y", "-i", input_path]
-
+    """CLI-команда FFmpeg из профиля БД."""
     if custom_args is not None:
-        cmd.extend(custom_args)
-        cmd.append(output_path)
-        return cmd
+        return [get_tool_path("ffmpeg"), "-y", "-i", input_path, *custom_args, output_path]
 
     profile = get_profile_by_key(profile_key)
-    video_args = list(profile.get("video_args", []))
-    audio_args = list(profile.get("audio_args", []))
+    video_args = list(profile.get("video_args") or [])
+    filter_args = list(profile.get("filter_args") or [])
+    audio_args = list(profile.get("audio_args") or [])
 
-    if bitrate_mbps and profile.get("key") != "remux":
-        cleaned = []
-        skip_next = False
-        for arg in video_args:
-            if skip_next:
-                skip_next = False
-                continue
-            if arg in ("-rc", "-qp_p", "-qp_i", "-cq", "-crf", "-b:v", "-maxrate", "-bufsize"):
-                skip_next = True
-                continue
-            cleaned.append(arg)
-        bitrate_str = f"{bitrate_mbps}M"
-        bufsize_str = f"{bitrate_mbps * 2}M"
-        cleaned.extend(["-b:v", bitrate_str, "-maxrate", bitrate_str, "-bufsize", bufsize_str])
-        video_args = cleaned
+    if bitrate_mbps:
+        video_args = _strip_rate_control(video_args)
+        rate = f"{bitrate_mbps}M"
+        video_args += ["-b:v", rate, "-maxrate", rate, "-bufsize", f"{bitrate_mbps * 2}M"]
 
-    cmd.extend(video_args)
-    cmd.extend(audio_args)
-    cmd.append(output_path)
-    return cmd
+    # -vaapi_device — входная опция, строго до -i
+    input_args: list[str] = []
+    if profile.get("hwaccel") == "vaapi" and "-vaapi_device" not in video_args:
+        device = get_vaapi_device()
+        if device:
+            input_args = ["-vaapi_device", device]
+
+    return [get_tool_path("ffmpeg"), "-y", *input_args, "-i", input_path,
+            *video_args, *filter_args, *audio_args, output_path]
 
 
 @dataclass
@@ -144,44 +170,223 @@ class TranscodeTask:
     progress: int = 0
     speed: str = ""
     eta: str = ""
+    fps: float = 0.0
+    duration: float = 0.0
+    out_time: float = 0.0
     error_message: str = ""
     logs: list[str] = field(default_factory=list)
 
 
-class _TranscodeWorker(QThread):
-    progress_updated = pyqtSignal(str, int, str, str)  # task_id, percent, speed, eta
-    log_line = pyqtSignal(str, str)                    # task_id, line
-    task_completed = pyqtSignal(str, bool, str)        # task_id, success, message
+class _CopyWorker(QThread):
+    """Профили с mode='move': перенос файла вне UI-потока (ffmpeg не нужен)."""
 
-    _RE_TIME = re.compile(r"time=(\d+):(\d+):(\d+(?:\.\d+)?)")
-    _RE_SPEED = re.compile(r"speed=\s*([\d.]+x)")
-    _RE_DURATION = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
+    progress = pyqtSignal(object)     # ProgressSnapshot
+    log = pyqtSignal(str)
+    done = pyqtSignal(bool, str)      # ok, message
 
     def __init__(self, task: TranscodeTask):
         super().__init__()
         self.task = task
-        self._process: subprocess.Popen | None = None
-        self._cancel_requested = False
+        self._cancel = False
 
     def cancel(self) -> None:
-        self._cancel_requested = True
-        if self._process and self._process.poll() is None:
+        self._cancel = True
+
+    def run(self) -> None:
+        src = os.path.abspath(self.task.input_path)
+        dst = os.path.abspath(self.task.output_path)
+        try:
+            if os.path.normcase(src) == os.path.normcase(dst):
+                self.done.emit(True, _("status_done"))
+                return
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
             try:
-                self._process.terminate()
-                self._process.wait(timeout=3)
-            except Exception:
-                try:
-                    self._process.kill()
-                except Exception:
-                    pass
+                os.replace(src, dst)
+                self.progress.emit(ProgressSnapshot(percent=100.0, state="end"))
+                self.done.emit(True, _("status_done"))
+                return
+            except OSError:
+                pass
+
+            total = os.path.getsize(src)
+            copied = 0
+            started = time.monotonic()
+            chunk = 16 * 1024 * 1024
+            snap = ProgressSnapshot(duration=float(total), state="continue")
+
+            with open(src, "rb") as fsrc, open(dst, "wb") as fdst:
+                while not self._cancel:
+                    buf = fsrc.read(chunk)
+                    if not buf:
+                        break
+                    fdst.write(buf)
+                    copied += len(buf)
+                    elapsed = max(0.01, time.monotonic() - started)
+                    snap.out_time = float(copied)
+                    snap.percent = min(99.0, copied * 100.0 / total) if total else 0.0
+                    snap.eta_sec = int((total - copied) / (copied / elapsed)) if copied else 0
+                    snap.speed = f"{(copied / (1024 * 1024)) / elapsed:.0f} MB/s"
+                    self.progress.emit(snap)
+
+            if self._cancel:
+                if os.path.exists(dst):
+                    try:
+                        os.remove(dst)
+                    except OSError:
+                        pass
+                self.done.emit(False, _("status_canceled"))
+                return
+
+            shutil.copystat(src, dst)
+            os.remove(src)
+            self.progress.emit(ProgressSnapshot(percent=100.0, state="end"))
+            self.done.emit(True, _("status_done"))
+        except Exception as e:
+            self.done.emit(False, str(e))
+
+
+class _TranscodeRunner(QObject):
+    """Одна задача: probe → ffmpeg → проверка выхода → (опционально) удаление исходника."""
+
+    progress = pyqtSignal(object)           # ProgressSnapshot
+    log = pyqtSignal(str)
+    done = pyqtSignal(bool, str, bool)      # ok, message, canceled
+
+    def __init__(self, task: TranscodeTask, parent=None):
+        super().__init__(parent)
+        self.task = task
+        self._profile: dict = {}
+        self._probe: FFprobeProcess | None = None
+        self._ffmpeg: FFmpegProcess | None = None
+        self._copy: _CopyWorker | None = None
+        self._info: MediaInfo | None = None
+        self._duration = 0.0
+        self._canceled = False
+        self._done = False
+
+    # -- жизненный цикл
+
+    def start(self) -> None:
+        try:
+            self._profile = get_profile_by_key(self.task.profile_key)
+            self.task.status = TaskStatus.RUNNING
+            self.task.progress = 0
+            self.task.error_message = ""
+
+            if self._profile.get("mode") == "move" and self.task.custom_args is None:
+                self._start_copy()
+                return
+            if self._same_paths():
+                self._finish(False, _("err_same_paths"))
+                return
+            if not os.path.exists(self.task.input_path):
+                self._finish(False, _("err_source_not_found"))
+                return
+            requirement_error = profile_requirement_error(self._profile)
+            if requirement_error:
+                self._finish(False, _(requirement_error))
+                return
+
+            self.log.emit("PROBE: " + self.task.input_path)
+            self._probe = FFprobeProcess(self.task.input_path, parent=self)
+            self._probe.finished.connect(self._on_probed)
+            self._probe.start()
+        except Exception as e:
+            self.log.emit(f"START ERROR: {e}")
+            self._finish(False, str(e))
+
+    def cancel(self) -> None:
+        self._canceled = True
+        if self._ffmpeg is not None:
+            self._ffmpeg.cancel()
+        elif self._probe is not None:
+            self._probe.cancel()
+        elif self._copy is not None:
+            self._copy.cancel()
+        else:
+            self._finish(False, _("status_canceled"), canceled=True)
+
+    # -- move-режим
+
+    def _start_copy(self) -> None:
+        self._copy = _CopyWorker(self.task)
+        self._copy.progress.connect(self._on_progress)
+        self._copy.log.connect(self.log)
+        self._copy.done.connect(self._on_copy_done)
+        self._copy.start()
+
+    def _on_copy_done(self, ok: bool, message: str) -> None:
+        self._finish(ok, message, canceled=(not ok and message == _("status_canceled")))
+
+    # -- ffmpeg
+
+    def _on_probed(self, ok: bool, info) -> None:
+        if self._canceled:
+            self._finish(False, _("status_canceled"), canceled=True)
+            return
+        self._info = info if ok else None
+        self._duration = self._info.duration if self._info else 0.0
+        self.task.duration = self._duration
+        self._start_ffmpeg()
+
+    def _start_ffmpeg(self) -> None:
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(self.task.output_path)), exist_ok=True)
+        except OSError as e:
+            self._finish(False, str(e))
+            return
+
+        cmd = build_ffmpeg_command(
+            input_path=self.task.input_path,
+            output_path=self.task.output_path,
+            profile_key=self.task.profile_key,
+            bitrate_mbps=self.task.bitrate_mbps,
+            custom_args=self.task.custom_args,
+            info=self._info,
+        )
+        self._ffmpeg = FFmpegProcess.from_command(cmd, duration=self._duration, parent=self)
+        self._ffmpeg.progress.connect(self._on_progress)
+        self._ffmpeg.log_line.connect(self.log)
+        self._ffmpeg.finished.connect(self._on_ffmpeg_finished)
+        self._ffmpeg.start()
+
+    def _on_progress(self, snap: ProgressSnapshot) -> None:
+        if snap.duration > 0 and self._duration <= 0:
+            self._duration = snap.duration
+        self.task.duration = self._duration
+        self.task.out_time = snap.out_time
+        self.progress.emit(snap)
+
+    def _on_ffmpeg_finished(self, ok: bool, message: str) -> None:
+        canceled = self._ffmpeg is not None and self._ffmpeg.was_canceled
+        if canceled or self._canceled:
+            self._cleanup_partial()
+            self._finish(False, _("status_canceled"), canceled=True)
+            return
+        if not ok:
+            self._cleanup_partial()
+            self._finish(False, message or _("status_conversion_error"))
+            return
+        try:
+            out_ok = os.path.getsize(self.task.output_path) > 1024
+        except OSError:
+            out_ok = False
+        if not out_ok:
+            self._cleanup_partial()
+            self._finish(False, _("status_conversion_error"))
+            return
+        if self.task.delete_source:
+            self._safe_remove_source()
+        self._finish(True, _("status_done"))
+
+    # -- файлы
 
     def _same_paths(self) -> bool:
-        src = os.path.normcase(os.path.normpath(self.task.input_path))
-        dst = os.path.normcase(os.path.normpath(self.task.output_path))
+        src = os.path.normcase(os.path.abspath(self.task.input_path))
+        dst = os.path.normcase(os.path.abspath(self.task.output_path))
         return src == dst
 
-    def _cleanup_partial_output(self) -> None:
-        # Никогда не удаляем output_path, если он совпадает с исходником
+    def _cleanup_partial(self) -> None:
         if self._same_paths():
             return
         if os.path.exists(self.task.output_path):
@@ -191,7 +396,6 @@ class _TranscodeWorker(QThread):
                 pass
 
     def _safe_remove_source(self) -> None:
-        """Безопасно отправляет исходник в Корзину (или удаляет) только после проверки выходного файла."""
         if self._same_paths() or not os.path.exists(self.task.input_path):
             return
         try:
@@ -205,164 +409,11 @@ class _TranscodeWorker(QThread):
         except OSError:
             pass
 
-    def _run_move_only(self) -> None:
-        src = os.path.normpath(self.task.input_path)
-        dst = os.path.normpath(self.task.output_path)
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-
-        if self._same_paths():
-            self.progress_updated.emit(self.task.task_id, 100, "", "00:00")
-            self.task_completed.emit(self.task.task_id, True, _("status_done"))
+    def _finish(self, ok: bool, message: str, canceled: bool = False) -> None:
+        if self._done:
             return
-
-        total_size = os.path.getsize(src)
-        try:
-            os.replace(src, dst)
-            self.progress_updated.emit(self.task.task_id, 100, "instant", "00:00")
-            self.task_completed.emit(self.task.task_id, True, _("status_done"))
-            return
-        except OSError:
-            pass
-
-        chunk_size = 16 * 1024 * 1024
-        copied = 0
-        start_ts = time.monotonic()
-
-        with open(src, "rb") as fsrc, open(dst, "wb") as fdst:
-            while True:
-                if self._cancel_requested:
-                    break
-                buf = fsrc.read(chunk_size)
-                if not buf:
-                    break
-                fdst.write(buf)
-                copied += len(buf)
-
-                if total_size > 0:
-                    pct = min(99, int(copied * 100 / total_size))
-                    elapsed = max(0.01, time.monotonic() - start_ts)
-                    mb_sec = (copied / (1024 * 1024)) / elapsed
-                    rem_bytes = total_size - copied
-                    eta_sec = int(rem_bytes / (copied / elapsed)) if copied > 0 else 0
-                    eta_str = f"{eta_sec // 60:02d}:{eta_sec % 60:02d}"
-                    self.progress_updated.emit(self.task.task_id, pct, f"{mb_sec:.0f} MB/s", eta_str)
-
-        if self._cancel_requested:
-            self._cleanup_partial_output()
-            self.task_completed.emit(self.task.task_id, False, _("status_canceled"))
-            return
-
-        shutil.copystat(src, dst)
-        os.remove(src)
-        self.progress_updated.emit(self.task.task_id, 100, "", "00:00")
-        self.task_completed.emit(self.task.task_id, True, _("status_done"))
-
-    def run(self) -> None:
-        try:
-            profile = get_profile_by_key(self.task.profile_key)
-            if profile.get("mode") == "move" and self.task.custom_args is None:
-                self._run_move_only()
-                return
-
-            if self._same_paths():
-                self.task_completed.emit(
-                    self.task.task_id, False, "Input and output paths cannot be identical"
-                )
-                return
-
-            os.makedirs(os.path.dirname(os.path.abspath(self.task.output_path)), exist_ok=True)
-            duration = get_media_duration(self.task.input_path)
-
-            cmd = build_ffmpeg_command(
-                input_path=self.task.input_path,
-                output_path=self.task.output_path,
-                profile_key=self.task.profile_key,
-                bitrate_mbps=self.task.bitrate_mbps,
-                custom_args=self.task.custom_args,
-            )
-
-            self.log_line.emit(self.task.task_id, "CMD: " + " ".join(cmd))
-
-            self._process = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="ignore",
-                creationflags=_subprocess_flags(),
-            )
-
-            last_speed = ""
-            for raw_line in self._process.stdout:
-                if self._cancel_requested:
-                    break
-                line = raw_line.strip()
-                if not line:
-                    continue
-
-                self.log_line.emit(self.task.task_id, line)
-
-                if duration <= 0:
-                    m_dur = self._RE_DURATION.search(line)
-                    if m_dur:
-                        h, m, s = float(m_dur.group(1)), float(m_dur.group(2)), float(m_dur.group(3))
-                        duration = h * 3600 + m * 60 + s
-
-                m_spd = self._RE_SPEED.search(line)
-                if m_spd:
-                    last_speed = m_spd.group(1)
-
-                m_time = self._RE_TIME.search(line)
-                if m_time and duration > 0:
-                    h, m, s = float(m_time.group(1)), float(m_time.group(2)), float(m_time.group(3))
-                    cur_sec = h * 3600 + m * 60 + s
-                    pct = max(0, min(99, int(cur_sec * 100 / duration)))
-
-                    eta_str = ""
-                    if last_speed.endswith("x"):
-                        try:
-                            spd_val = float(last_speed[:-1])
-                            if spd_val > 0:
-                                rem_sec = max(0, int((duration - cur_sec) / spd_val))
-                                eta_str = f"{rem_sec // 60:02d}:{rem_sec % 60:02d}"
-                        except ValueError:
-                            pass
-
-                    self.progress_updated.emit(self.task.task_id, pct, last_speed, eta_str)
-
-            self._process.wait()
-
-            if self._cancel_requested:
-                self._cleanup_partial_output()
-                self.task_completed.emit(self.task.task_id, False, _("status_canceled"))
-                return
-
-            if self._process.returncode == 0:
-                out_ok = (
-                    os.path.exists(self.task.output_path)
-                    and os.path.getsize(self.task.output_path) > 1024
-                )
-                if not out_ok:
-                    self.task_completed.emit(
-                        self.task.task_id, False, _("status_conversion_error")
-                    )
-                    return
-
-                if self.task.delete_source:
-                    self._safe_remove_source()
-
-                self.progress_updated.emit(self.task.task_id, 100, last_speed, "00:00")
-                self.task_completed.emit(self.task.task_id, True, _("status_done"))
-            else:
-                self._cleanup_partial_output()
-                tail = "\n".join(self.task.logs[-8:])
-                self.task_completed.emit(self.task.task_id, False, tail or _("status_conversion_error"))
-
-        except Exception as e:
-            self._cleanup_partial_output()
-            self.task_completed.emit(self.task.task_id, False, str(e))
-
+        self._done = True
+        self.done.emit(ok, message, canceled)
 
 class TranscodeQueueManager(QObject):
     """Управляет очередью задач транскодирования и последовательным запуском воркеров."""
@@ -372,77 +423,84 @@ class TranscodeQueueManager(QObject):
     task_finished = pyqtSignal(str, bool, str)       # task_id, success, message
     queue_finished = pyqtSignal()
 
+    task_stats = pyqtSignal(str, object)   # task_id, ProgressSnapshot — для FPS/ETA в UI
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.tasks: list[TranscodeTask] = []
-        self._current_worker: _TranscodeWorker | None = None
+        self._current_runner: _TranscodeRunner | None = None
         self._current_task: TranscodeTask | None = None
         self.is_paused: bool = False
+
+    @property
+    def has_active_tasks(self) -> bool:
+        return self._current_runner is not None or any(
+            t.status == TaskStatus.QUEUED for t in self.tasks
+        )
 
     def enqueue(self, task: TranscodeTask, auto_start: bool = True) -> TranscodeTask:
         self.tasks.append(task)
         self.queue_updated.emit()
-        if auto_start and not self.is_paused and self._current_worker is None:
+        if auto_start and not self.is_paused and self._current_runner is None:
             self.start_next()
         return task
 
     def get_task(self, task_id: str) -> TranscodeTask | None:
         return next((t for t in self.tasks if t.task_id == task_id), None)
-
+        
     def start_next(self) -> None:
-        if self._current_worker is not None or self.is_paused:
+        if self._current_runner is not None or self.is_paused:
             return
-
         next_task = next((t for t in self.tasks if t.status == TaskStatus.QUEUED), None)
         if not next_task:
             self.queue_finished.emit()
             return
 
         self._current_task = next_task
-        next_task.status = TaskStatus.RUNNING
-        next_task.progress = 0
-        next_task.error_message = ""
-
-        worker = _TranscodeWorker(next_task)
-        worker.progress_updated.connect(self._on_worker_progress)
-        worker.log_line.connect(self._on_worker_log)
-        worker.task_completed.connect(self._on_worker_completed)
-        self._current_worker = worker
+        self._current_runner = _TranscodeRunner(next_task, parent=self)
+        self._current_runner.progress.connect(self._on_runner_progress)
+        self._current_runner.log.connect(self._on_runner_log)
+        self._current_runner.done.connect(self._on_runner_done)
 
         self.task_started.emit(next_task.task_id)
         self.queue_updated.emit()
-        worker.start()
+        self._current_runner.start()
 
-    def _on_worker_progress(self, task_id: str, percent: int, speed: str, eta: str) -> None:
-        task = self.get_task(task_id)
-        if task:
-            task.progress = percent
-            task.speed = speed
-            task.eta = eta
-        self.task_progress.emit(task_id, percent, speed, eta)
+    def _on_runner_progress(self, snap: ProgressSnapshot) -> None:
+        task = self._current_task
+        if task is None:
+            return
+        task.progress = int(snap.percent)
+        task.speed = snap.speed_text
+        task.eta = snap.eta_text
+        task.fps = snap.fps
+        task.duration = snap.duration or task.duration
+        task.out_time = snap.out_time
+        self.task_progress.emit(task.task_id, task.progress, task.speed, task.eta)
+        self.task_stats.emit(task.task_id, snap)
 
-    def _on_worker_log(self, task_id: str, line: str) -> None:
-        task = self.get_task(task_id)
-        if task:
-            task.logs.append(line)
-            if len(task.logs) > 500:
-                task.logs = task.logs[-500:]
+    def _on_runner_log(self, line: str) -> None:
+        task = self._current_task
+        if task is None:
+            return
+        task.logs.append(line)
+        if len(task.logs) > 2000:
+            del task.logs[:1000]
 
-    def _on_worker_completed(self, task_id: str, success: bool, message: str) -> None:
-        task = self.get_task(task_id)
-        if task:
-            if message == _("status_canceled"):
+    def _on_runner_done(self, ok: bool, message: str, canceled: bool) -> None:
+        task = self._current_task
+        if task is not None:
+            if canceled:
                 task.status = TaskStatus.CANCELED
-            elif success:
+            elif ok:
                 task.status = TaskStatus.COMPLETED
                 task.progress = 100
             else:
                 task.status = TaskStatus.FAILED
                 task.error_message = message
-
-        self._current_worker = None
+        self._current_runner = None
         self._current_task = None
-        self.task_finished.emit(task_id, success, message)
+        self.task_finished.emit(task.task_id if task else "", ok, message)
         self.queue_updated.emit()
         self.start_next()
 
@@ -453,8 +511,8 @@ class TranscodeQueueManager(QObject):
         if task.status == TaskStatus.QUEUED:
             task.status = TaskStatus.CANCELED
             self.queue_updated.emit()
-        elif task.status == TaskStatus.RUNNING and self._current_worker:
-            self._current_worker.cancel()
+        elif task.status == TaskStatus.RUNNING and self._current_runner:
+            self._current_runner.cancel()
 
     def retry_task(self, task_id: str) -> None:
         task = self.get_task(task_id)
@@ -466,7 +524,7 @@ class TranscodeQueueManager(QObject):
             task.error_message = ""
             task.logs.clear()
             self.queue_updated.emit()
-            if not self.is_paused and self._current_worker is None:
+            if not self.is_paused and self._current_runner is None:
                 self.start_next()
 
     def remove_task(self, task_id: str) -> None:
@@ -482,3 +540,32 @@ class TranscodeQueueManager(QObject):
             if t.status in (TaskStatus.QUEUED, TaskStatus.RUNNING)
         ]
         self.queue_updated.emit()
+
+    def pause(self) -> None:
+        self.is_paused = True
+        self.queue_updated.emit()
+
+    def resume(self) -> None:
+        self.is_paused = False
+        if self._current_runner is None:
+            self.start_next()
+
+    def cancel_all(self) -> None:
+        if self._current_runner is not None:
+            self._current_runner.cancel()
+        for t in self.tasks:
+            if t.status == TaskStatus.QUEUED:
+                t.status = TaskStatus.CANCELED
+        self.queue_updated.emit()
+
+    def shutdown(self) -> None:
+        """Вызывать из closeEvent главного окна, чтобы ffmpeg не остался сиротой."""
+        if self._current_runner is not None:
+            self._current_runner.cancel()
+
+    def overall_progress(self) -> tuple[int, int]:
+        """(готовых, всего) — под общий прогрессбар в диалоге."""
+        total = len(self.tasks)
+        done = sum(1 for t in self.tasks
+                   if t.status in (TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELED))
+        return done, total
