@@ -2,6 +2,7 @@ import json
 import uuid
 from datetime import date
 from core.db.connection import get_connection
+from core.db.schema import _is_future_date
 
 
 # --- Эпизоды ---
@@ -37,19 +38,25 @@ def add_episode_if_not_exists(game_id, number, folder_path="", video_path=""):
                 recalculate_episode_status(ep_id, conn=conn)
 
 
-def add_planned_episode(game_id: int, number: int, title: str = "", publish_date: str = "", folder_path: str = "") -> int:
+def add_planned_episode(
+    game_id: int,
+    number: int,
+    custom_title: str = "",
+    publish_date: str = "",
+    folder_path: str = "",
+) -> int:
     """Создаёт запланированный эпизод без видеофайла (status='planned', video_path='')."""
     with get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
             """
             INSERT INTO episodes (
-                game_id, number, title, publish_date, status,
+                game_id, number, custom_title, publish_date, status,
                 folder_path, video_path, sources_deleted, sync_uuid
             )
             VALUES (?, ?, ?, ?, 'planned', ?, '', 0, ?)
             """,
-            (game_id, number, title, publish_date, folder_path, str(uuid.uuid4())),
+            (game_id, number, custom_title, publish_date, folder_path, str(uuid.uuid4())),
         )
         return cursor.lastrowid
 
@@ -72,12 +79,13 @@ def get_episodes(game_id):
 
 
 def get_episodes_full(game_id: int) -> list[dict]:
-    """Расширенная выборка эпизодов со статусом, путями и количеством шортсов/маркеров."""
+    """Расширенная выборка эпизодов со статусом, custom_title, описанием и счётчиками."""
     with get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
             """
-            SELECT e.id, e.number, e.title, e.status, e.folder_path, e.video_path,
+            SELECT e.id, e.number, e.title, e.custom_title, e.custom_desc,
+                   e.status, e.folder_path, e.video_path,
                    e.file_size, e.duration, e.publish_date, e.has_desc, e.has_preview,
                    e.sources_deleted, e.sync_uuid,
                    (SELECT COUNT(*) FROM shorts s WHERE s.episode_id = e.id) AS shorts_count,
@@ -89,7 +97,8 @@ def get_episodes_full(game_id: int) -> list[dict]:
             (game_id,),
         )
         keys = (
-            "id", "number", "title", "status", "folder_path", "video_path",
+            "id", "number", "title", "custom_title", "custom_desc",
+            "status", "folder_path", "video_path",
             "file_size", "duration", "publish_date", "has_desc", "has_preview",
             "sources_deleted", "sync_uuid", "shorts_count", "markers_count",
         )
@@ -100,6 +109,13 @@ def update_episode_title(episode_id, title):
     with get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute("UPDATE episodes SET title = ? WHERE id = ?", (title, episode_id))
+
+
+def update_episode_custom_title(episode_id: int, custom_title: str) -> None:
+    """Обновляет название серии (custom_title)."""
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("UPDATE episodes SET custom_title = ? WHERE id = ?", (custom_title, episode_id))
 
 
 def update_episode_publish_date(episode_id, date_str):
@@ -192,7 +208,7 @@ def recalculate_episode_status(episode_id: int, conn=None) -> str:
 
         if total_hostings > 0 and uploaded_cnt >= total_hostings:
             today_iso = date.today().isoformat()
-            new_status = "uploaded" if (pub_date and pub_date > today_iso) else "published"
+            new_status = "uploaded" if _is_future_date(pub_date) else "published"
         elif deleted == 1:
             new_status = "published" if uploaded_cnt > 0 else "archived"
         elif not has_video:
@@ -211,21 +227,16 @@ def recalculate_episode_status(episode_id: int, conn=None) -> str:
     with get_connection() as own_conn:
         return _calc(own_conn)
 
+
 def refresh_published_statuses() -> int:
     """Переводит в 'published' все эпизоды со статусом 'uploaded', у которых наступила publish_date."""
-    today_iso = date.today().isoformat()
     with get_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute(
-            """
-            UPDATE episodes
-            SET status = 'published'
-            WHERE status = 'uploaded'
-              AND (publish_date = '' OR publish_date IS NULL OR publish_date <= ?)
-            """,
-            (today_iso,),
-        )
-        return cursor.rowcount
+        cursor.execute("SELECT id, publish_date FROM episodes WHERE status = 'uploaded'")
+        to_publish = [(ep_id,) for ep_id, pub_date in cursor.fetchall() if not _is_future_date(pub_date)]
+        if to_publish:
+            cursor.executemany("UPDATE episodes SET status = 'published' WHERE id = ?", to_publish)
+        return len(to_publish)
 
 
 def get_episode_extra_data(episode_id: int, namespace: str | None = None) -> dict:

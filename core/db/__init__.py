@@ -31,6 +31,7 @@ from core.db.episodes_repo import (
     get_episodes,
     get_episodes_full,
     update_episode_title,
+    update_episode_custom_title,
     update_episode_publish_date,
     update_episode_metadata,
     update_episode_metadata_full,

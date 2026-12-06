@@ -8,7 +8,7 @@ import math
 import subprocess
 import webbrowser
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QRect
 from PyQt6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
                              QPushButton, QTableWidget, QTableWidgetItem,
                              QComboBox, QLabel, QHeaderView, QInputDialog, 
@@ -28,13 +28,15 @@ from core.plugin_manager import (
 )
 from core.transcoder import TranscodeQueueManager
 
-from database import (add_game, get_games, add_episode_if_not_exists, 
-                      get_episodes, get_uploads, toggle_upload, update_episode_metadata,
-                      get_videohostings, update_episode_title, get_upload_url,
-                      update_game_ai_url, update_episode_publish_date, update_upload_url, 
-                      mark_episode_deleted, delete_game_full, update_game, check_unpublished_shorts,
-                      is_game_archived, update_episode_metadata_full, get_episode_metadata,
-                      get_game_playlists, update_game_playlists, APP_DATA_DIR)
+from database import (
+    add_game, get_games, add_episode_if_not_exists, add_planned_episode,
+    get_episodes, get_episodes_full, get_uploads, toggle_upload, update_episode_metadata,
+    get_videohostings, update_episode_custom_title, get_upload_url,
+    update_game_ai_url, update_episode_publish_date, update_upload_url,
+    mark_episode_deleted, delete_game_full, update_game, check_unpublished_shorts,
+    is_game_archived, update_episode_metadata_full, get_episode_metadata,
+    get_game_playlists, update_game_playlists, refresh_published_statuses, APP_DATA_DIR
+)
 
 # --- ОКНА (ДИАЛОГИ) ---
 from gui.dialogs.settings_dialog import SettingsDialog
@@ -53,6 +55,9 @@ from gui.dialogs.episode_metadata_dialog import EpisodeMetadataDialog
 from gui.dialogs.plugins_dialog import PluginsDialog
 from gui.dialogs.transcoder_dialog import TranscoderDialog
 
+# --- ВИДЖЕТЫ ---
+from gui.widgets.episodes_table import EpisodesTableWidget
+
 class LetsPlayManager(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -66,7 +71,8 @@ class LetsPlayManager(QMainWindow):
         
         # Настройки самого окна
         self.setWindowTitle(_("app_title"))
-        self.resize(1280, 720)
+        self.setMinimumSize(1280, 720)
+        self._restore_window_geometry()
 
         icon_path = os.path.join(BASE_DIR, "assets", "icon.ico")
         if os.path.exists(icon_path):
@@ -163,40 +169,31 @@ class LetsPlayManager(QMainWindow):
         self.game_tools_panel.addStretch() # Прижимаем кнопку влево
         main_layout.addLayout(self.game_tools_panel)
 
-        # --- 2. Центральная часть (Таблица эпизодов) ---
-        # 0 строк (пока пустая), 7 столбцов
-        self.table = QTableWidget(0, 7)
-        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers) # <--- БЛОКИРУЕМ СТАНДАРТНОЕ РЕДАКТИРОВАНИЕ
-        self.table.setHorizontalHeaderLabels([
-            _("col_episode"), _("col_size"), _("col_time"), 
-            _("col_desc"), _("col_preview"), "YouTube", "RuTube"
-        ])
+        # --- 2–3. Блок таблицы эпизодов и нижней панели управления ---
+        self.episodes_panel = EpisodesTableWidget(self.config, self)
+        self.episodes_panel.add_episode_requested.connect(self.show_add_episode_dialog)
+        self.episodes_panel.plan_episode_requested.connect(self.show_plan_episode_dialog)
+        self.episodes_panel.compress_requested.connect(self.open_transcoder_dialog)
+        self.episodes_panel.edit_title_requested.connect(self.on_edit_episode_title)
+        self.episodes_panel.edit_date_requested.connect(self.on_edit_publish_date)
+        self.episodes_panel.open_metadata_requested.connect(self.open_metadata_dialog)
+        self.episodes_panel.open_notes_requested.connect(self.open_notepad)
+        self.episodes_panel.open_preview_requested.connect(self.open_gimp)
+        self.episodes_panel.open_shorts_requested.connect(self.open_shorts_manager)
+        self.episodes_panel.cut_shorts_requested.connect(self.open_shorts_cutter)
+        self.episodes_panel.refresh_video_data_requested.connect(self.refresh_episode_data)
+        self.episodes_panel.delete_episode_requested.connect(self.delete_episode_folder)
+        self.episodes_panel.copy_title_requested.connect(self._on_copy_title_requested)
+        self.episodes_panel.copy_desc_requested.connect(self._on_copy_desc_requested)
+        self.episodes_panel.upload_toggled.connect(self.on_upload_toggled)
+        self.episodes_panel.edit_upload_url_requested.connect(self.open_url_dialog)
+        self.episodes_panel.plugin_action_triggered.connect(
+            lambda cb, eid, folder: cb(eid, folder)
+        )
+        main_layout.addWidget(self.episodes_panel)
 
-        # Подключаем двойной клик по ячейке для редактирования кастомного названия эпизода (Пункт 5)
-        self.table.cellDoubleClicked.connect(self.on_cell_double_clicked)
-
-        # --- НОВОЕ: Включаем ПКМ-меню ---
-        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.table.customContextMenuRequested.connect(self.show_context_menu)
-        
-        # Красиво растягиваем столбцы по ширине окна
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-
-        main_layout.addWidget(self.table)
-
-        # --- 3. Нижняя панель (Управление) ---
-        bottom_panel = QHBoxLayout()
-        
-        self.add_episode_btn = QPushButton(_("btn_add_episode"))
-        self.add_episode_btn.clicked.connect(self.show_add_episode_dialog)
-        self.render_btn = QPushButton(_("btn_compress"))
-        self.render_btn.clicked.connect(self.open_transcoder_dialog)
-
-        bottom_panel.addWidget(self.add_episode_btn)
-        bottom_panel.addWidget(self.render_btn)
-
-        main_layout.addLayout(bottom_panel)
+        # Обновляем статусы uploaded -> published по сегодняшней дате
+        refresh_published_statuses()
 
         # Загружаем игры при старте
         self.load_games()
@@ -210,6 +207,75 @@ class LetsPlayManager(QMainWindow):
         self.update_checker = UpdateCheckerThread()
         self.update_checker.update_available.connect(self.show_update_notification)
         self.update_checker.start()
+
+    def _apply_default_window_geometry(self):
+        screen = QApplication.primaryScreen()
+        if not screen:
+            self.resize(1280, 720)
+            return
+
+        avail = screen.availableGeometry()
+        width = max(900, int(avail.width() * 0.75))
+        height = max(560, int(avail.height() * 0.75))
+        self.resize(width, height)
+
+        qr = self.frameGeometry()
+        qr.moveCenter(avail.center())
+        self.move(qr.topLeft())
+
+    def _restore_window_geometry(self):
+        geom = self.config.get("window_geometry")
+        if not isinstance(geom, dict):
+            self._apply_default_window_geometry()
+            return
+
+        try:
+            x = int(geom.get("x", 0))
+            y = int(geom.get("y", 0))
+            w = int(geom.get("width", 0))
+            h = int(geom.get("height", 0))
+            maximized = bool(geom.get("maximized", False))
+        except (TypeError, ValueError):
+            self._apply_default_window_geometry()
+            return
+
+        # Защита от «сворачивания в пиксель» и невалидных размеров
+        if w < 800 or h < 500:
+            self._apply_default_window_geometry()
+            return
+
+        saved_rect = QRect(x, y, w, h)
+        # Проверяем, что хотя бы заголовок/часть окна попадает на один из активных мониторов
+        visible_on_any_screen = any(
+            screen.availableGeometry().intersects(saved_rect.adjusted(20, 20, -20, -20))
+            for screen in QApplication.screens()
+        )
+        if not visible_on_any_screen:
+            self._apply_default_window_geometry()
+            return
+
+        self.setGeometry(saved_rect)
+        if maximized:
+            self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
+
+    def _save_window_state(self):
+        # Если окно свёрнуто в панель задач, не затираем прошлую валидную геометрию
+        if not self.isMinimized():
+            rect = self.normalGeometry() if self.isMaximized() else self.geometry()
+            if rect.width() >= 800 and rect.height() >= 500:
+                self.config["window_geometry"] = {
+                    "x": rect.x(),
+                    "y": rect.y(),
+                    "width": rect.width(),
+                    "height": rect.height(),
+                    "maximized": self.isMaximized(),
+                }
+
+        col_widths = self.episodes_panel.get_column_widths()
+        if col_widths:
+            self.config["table_column_widths"] = col_widths
+
+        save_config(self.config)
 
     def setup_menu(self):
         # Используем встроенный метод QMainWindow для создания меню
@@ -238,6 +304,10 @@ class LetsPlayManager(QMainWindow):
         add_ep_act = QAction(_("menu_add_episode"), self)
         add_ep_act.triggered.connect(self.show_add_episode_dialog)
         video_menu.addAction(add_ep_act)
+
+        plan_ep_act = QAction(_("menu_plan_episode", "Запланировать эпизод"), self)
+        plan_ep_act.triggered.connect(self.show_plan_episode_dialog)
+        video_menu.addAction(plan_ep_act)
 
         # --- 3. Меню "Шортсы" ---
         shorts_menu = self.menu_bar.addMenu(_("menu_shorts"))
@@ -477,92 +547,6 @@ class LetsPlayManager(QMainWindow):
         if reply == QMessageBox.StandardButton.Yes:
             webbrowser.open(url)
 
-    def open_url_dialog(self, episode_id, hosting_id, hosting_name):
-        """Всплывающее окно для ввода ссылки на видео (Пункт 7)"""
-        current_url = get_upload_url(episode_id, hosting_id)
-        url, ok = QInputDialog.getText(
-            self, 
-            f"{_('lbl_video_url')} — {hosting_name}", 
-            _("lbl_enter_video_url"), 
-            QLineEdit.EchoMode.Normal, 
-            current_url
-        )
-        if ok:
-            toggle_upload(episode_id, hosting_id, True, url.strip())
-            self.update_table()
-
-    def show_context_menu(self, pos):
-        item = self.table.itemAt(pos)
-        if not item:
-            return
-            
-        row = item.row()
-        ep_id = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
-        
-        # Данные для пути
-        current_index = self.game_selector.currentIndex()
-        if current_index == -1: return
-        game_data = self.game_selector.itemData(current_index)
-        game_name = self.game_selector.currentText() # <-- Название игры для шаблона заголовка
-        ep_number = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole + 2)
-        ep_folder = os.path.join(game_data['path'], f"ep{ep_number}")
-
-        menu = QMenu(self)
-        
-        # --- НОВЫЙ ПУНКТ МЕНЮ ---
-        meta_action = menu.addAction(f"📝 {_('menu_meta_templates')}")
-        # Добавляем действие копирования названия
-        copy_title_action = menu.addAction(f"📋 {_('menu_copy_title', 'Копировать название')}")
-        copy_menu = menu.addMenu(f"📋 {_('menu_copy_desc_for')}")
-        hostings = get_videohostings()
-        
-        copy_actions = {}
-        for h_id, h_key, h_name in hostings:
-            action = copy_menu.addAction(h_name)
-            copy_actions[action] = h_key # Связываем QAction с ключом хостинга (youtube, rutube и тд)
-            
-        menu.addSeparator()
-        
-        refresh_action = menu.addAction(f"🔄 {_('menu_refresh_video_data')}")
-        date_action = menu.addAction(f"📅 {_('menu_change_publish_date')}")
-        cut_shorts_action = menu.addAction(f"✂️ {_('menu_cut_shorts')}")
-        menu.addSeparator() # Разделитель для безопасности
-        delete_action = menu.addAction(f"🗑️ {_('menu_delete_episode_folder')}")
-
-        # --- ПУНКТЫ ПЛАГИНОВ ---
-        plugin_actions = {}
-        if self.plugin_ctx.ui.episode_ctx_actions:
-            menu.addSeparator()
-            for label, callback in self.plugin_ctx.ui.episode_ctx_actions:
-                p_act = menu.addAction(label)
-                plugin_actions[p_act] = callback
-
-        menu.addSeparator() # Разделитель для безопасности
-        delete_action = menu.addAction(f"🗑️ {_('menu_delete_episode_folder')}")
-        
-        # Показываем меню ровно в месте клика
-        action = menu.exec(self.table.viewport().mapToGlobal(pos))
-        
-        # Обработчики действий
-        if action == meta_action:
-            self.open_metadata_dialog(ep_id, ep_number)
-            logging.info(f"Метаданные для эпизода {ep_number} успешно сохранены в БД.")
-        elif action == copy_title_action: # <-- Обработка копирования названия
-            self.copy_title_to_clipboard(ep_id, game_name, ep_number)
-        elif action in copy_actions:
-            hosting_key = copy_actions[action]
-            self.copy_desc_to_clipboard(ep_id, hosting_key, game_name, ep_number, game_data)
-        elif action == refresh_action:
-            self.refresh_episode_data(ep_id, ep_folder)
-        elif action == date_action:
-            self.edit_publish_date(ep_id, row)
-        elif action == cut_shorts_action:
-            self.open_shorts_cutter(ep_folder)
-        elif action in plugin_actions:
-            plugin_actions[action](ep_id, ep_folder)
-        elif action == delete_action:
-            self.delete_episode_folder(ep_id, ep_folder)
-
     def open_shorts_cutter(self, ep_folder):
         if not os.path.exists(ep_folder):
             QMessageBox.warning(self, _("msg_title_error"), _("msg_ep_folder_not_found"))
@@ -602,19 +586,12 @@ class LetsPlayManager(QMainWindow):
         else:
             QMessageBox.warning(self, _("msg_title_error"), _("msg_source_video_not_found"))
 
-    def edit_publish_date(self, ep_id, row):
-        current_date = self.table.item(row, 6).text()
-        dialog = CalendarDialog(self, current_date)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            update_episode_publish_date(ep_id, dialog.selected_date_str)
-            self.update_table()
-
     def delete_episode_folder(self, ep_id: int, ep_folder: str):
         report = DeletionManager.inspect_episode(ep_id, ep_folder)
 
         if not report.target_path_exists:
             QMessageBox.information(self, _('msg_title_info'), _("msg_folder_already_deleted"))
-            db.mark_episode_deleted(ep_id)
+            mark_episode_deleted(ep_id)
             self.update_table()
             return
 
@@ -689,25 +666,83 @@ class LetsPlayManager(QMainWindow):
             self.update_table()
 
     def retranslate_ui(self):
-        # Обновляем заголовок окна
         self.setWindowTitle(_("app_title"))
-        
-        # Обновляем кнопки
-        self.settings_btn.setText(_("btn_settings"))
         self.add_game_btn.setText(_("btn_add_game"))
-        self.add_episode_btn.setText(_("btn_add_episode"))
-        self.render_btn.setText(_("btn_compress"))
-        self.delete_old_btn.setText(_("btn_delete_old"))
-        
-        # Обновляем заголовки таблицы
-        self.table.setHorizontalHeaderLabels([
-            _("col_episode"), 
-            _("col_size"), 
-            _("col_time"), 
-            _("col_desc"), 
-            _("col_preview"), 
-            "YouTube", "RuTube"
-        ])
+        self.episodes_panel.retranslate_ui()
+
+    def _probe_and_save_video_meta(self, ep_id: int, video_file: str) -> tuple[str, str]:
+        size_text = self.get_format_size(os.path.getsize(video_file))
+        duration_text = self.get_video_duration(video_file)
+        update_episode_metadata(ep_id, size_text, duration_text)
+        return size_text, duration_text
+
+    def on_edit_episode_title(self, ep_id: int, ep_number: int, current_title: str):
+        new_title, ok = QInputDialog.getText(
+            self,
+            _("lbl_episode_title"),
+            f"{_('lbl_enter_episode_title')} {ep_number}:",
+            QLineEdit.EchoMode.Normal,
+            current_title,
+        )
+        if ok:
+            update_episode_custom_title(ep_id, new_title.strip())
+            self.update_table()
+
+    def on_edit_publish_date(self, ep_id: int, current_date: str):
+        dialog = CalendarDialog(self, current_date)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            update_episode_publish_date(ep_id, dialog.selected_date_str)
+            self.update_table()
+
+    def on_upload_toggled(self, ep_id: int, hosting_id: int, is_checked: bool):
+        toggle_upload(ep_id, hosting_id, is_checked)
+
+    def _on_copy_title_requested(self, ep_id: int, ep_number: int):
+        if self.game_selector.currentIndex() == -1:
+            return
+        self.copy_title_to_clipboard(ep_id, self.game_selector.currentText(), ep_number)
+
+    def _on_copy_desc_requested(self, ep_id: int, ep_number: int, hosting_key: str):
+        idx = self.game_selector.currentIndex()
+        if idx == -1:
+            return
+        game_data = self.game_selector.itemData(idx)
+        self.copy_desc_to_clipboard(ep_id, hosting_key, self.game_selector.currentText(), ep_number, game_data)
+
+    def show_plan_episode_dialog(self):
+        games = get_games()
+        current_index = self.game_selector.currentIndex()
+        if current_index == -1:
+            QMessageBox.warning(self, _("msg_title_error"), _("msg_add_game_first"))
+            return
+
+        current_game_id = self.game_selector.itemData(current_index)["id"]
+        dialog = AddEpisodeDialog(self, games, current_game_id, self.config, plan_mode=True)
+
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            game_data = dialog.game_selector.itemData(dialog.game_selector.currentIndex())
+            game_id = game_data["id"]
+            ep_number = dialog.ep_spinbox.value()
+            ep_title = dialog.title_input.text().strip()
+            ep_folder = os.path.join(game_data["path"], f"ep{ep_number}")
+
+            existing = [ep["number"] for ep in get_episodes_full(game_id)]
+            if ep_number in existing:
+                QMessageBox.warning(
+                    self,
+                    _("msg_title_error"),
+                    _("msg_episode_already_exists", "Эпизод с таким номером уже существует!"),
+                )
+                return
+
+            os.makedirs(ep_folder, exist_ok=True)
+            add_planned_episode(
+                game_id=game_id,
+                number=ep_number,
+                custom_title=ep_title,
+                folder_path=ep_folder,
+            )
+            self.update_table()
 
     def get_transcode_queue(self) -> TranscodeQueueManager:
         """Возвращает единый менеджер очереди транскодирования (ленивая инициализация)."""
@@ -742,6 +777,8 @@ class LetsPlayManager(QMainWindow):
         dlg = getattr(self, "_transcoder_dialog", None)
         if dlg is not None:
             dlg.close()
+        
+        self._save_window_state()
         event.accept()
         
     def show_add_episode_dialog(self):
@@ -835,7 +872,7 @@ class LetsPlayManager(QMainWindow):
         else:
             QMessageBox.critical(self, _("msg_title_conversion_error"), f"{_('msg_error_occurred')}:\n{message}")
 
-# Загрузка игр из БД в выпадающий список
+    # Загрузка игр из БД в выпадающий список
     def load_games(self):
         self.game_selector.blockSignals(True)
         self.game_selector.clear()
@@ -941,34 +978,6 @@ class LetsPlayManager(QMainWindow):
             self.load_games()
             self.game_selector.setCurrentIndex(self.game_selector.count() - 1)
 
-    def on_cell_double_clicked(self, row, column):
-        # Столбец 0: Редактирование кастомного названия эпизода
-        if column == 0:
-            item = self.table.item(row, 0)
-            if not item:
-                return
-            
-            ep_id = item.data(Qt.ItemDataRole.UserRole)
-            current_title = item.data(Qt.ItemDataRole.UserRole + 1) or ""
-            ep_number = item.data(Qt.ItemDataRole.UserRole + 2)
-
-            new_title, ok = QInputDialog.getText(
-                self, 
-                _("lbl_episode_title", _("lbl_episode_title")), 
-                f"{_('lbl_enter_episode_title')} {ep_number}:", 
-                QLineEdit.EchoMode.Normal, 
-                current_title
-            )
-            
-            if ok:
-                update_episode_title(ep_id, new_title.strip())
-                self.update_table()
-
-        # Столбец 6: Редактирование даты публикации
-        elif column == 6:
-            ep_id = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
-            self.edit_publish_date(ep_id, row) # <--- Вызываем наш новый виджет!
-
     def handle_ai_btn_click(self):
         current_index = self.game_selector.currentIndex()
         if current_index == -1:
@@ -998,22 +1007,16 @@ class LetsPlayManager(QMainWindow):
         current_index = self.game_selector.currentIndex()
         if current_index == -1:
             return
-            
+
         self.ai_chat_btn.setVisible(True)
         game_data = self.game_selector.itemData(current_index)
-        game_id = game_data['id']
-        folder_path = game_data['path']
-        ai_url = game_data.get('ai_url', '')
+        game_id = game_data["id"]
+        folder_path = game_data["path"]
+        ai_url = game_data.get("ai_url", "")
         current_theme = self.config.get("theme", "dark")
 
-        # --- БЛОКИРОВКА АРХИВОВ ---
-        if is_game_archived(game_id):
-            self.add_episode_btn.setEnabled(False)
-            self.add_episode_btn.setToolTip(_("tooltip_game_archived"))
-        else:
-            self.add_episode_btn.setEnabled(True)
-            self.add_episode_btn.setToolTip("")
-        # --
+        # Блокировка архивов
+        self.episodes_panel.set_archived(is_game_archived(game_id))
 
         # Подсветка кнопки ИИ
         if ai_url:
@@ -1022,259 +1025,52 @@ class LetsPlayManager(QMainWindow):
             self.ai_chat_btn.setStyleSheet(f"background-color: {bg_hex}; font-weight: bold;")
         else:
             self.ai_chat_btn.setText(_("lbl_ai_chat_add"))
-            self.ai_chat_btn.setStyleSheet("") # Обычный цвет
+            self.ai_chat_btn.setStyleSheet("")
 
-        # --- ПОКАЗЫВАЕМ ИЛИ СКРЫВАЕМ КНОПКИ STEAM ЗДЕСЬ ---
-        steam_id = game_data.get('steam_id', '')
+        # Кнопки Steam
+        steam_id = game_data.get("steam_id", "")
         self.steam_store_btn.setVisible(bool(steam_id))
         self.steam_play_btn.setVisible(bool(steam_id))
-        # ---------------------------------------------------
 
-        hostings = get_videohostings() 
-        
-        # Добавили новую колонку "Медиа" (Индекс 3)
-        headers = [
-            _("col_episode"), _("col_size"), _("col_time"), _("col_media"), 
-            _("col_desc"), _("col_preview"), _("col_publish_date"), _("col_shorts")
-        ]
-        for h_id, h_key, h_display_name in hostings:
-            headers.append(h_display_name)
-
-        self.table.setColumnCount(len(headers))
-        self.table.setHorizontalHeaderLabels(headers)
-
+        # Синхронизируем папки на диске с БД (и переводим planned -> draft при появлении видео)
         if os.path.exists(folder_path):
             for item in os.listdir(folder_path):
                 full_path = os.path.join(folder_path, item)
                 if os.path.isdir(full_path) and item.startswith("ep"):
-                    match = re.search(r'\d+', item)
+                    match = re.search(r"\d+", item)
                     if match:
                         ep_number = int(match.group())
-                        add_episode_if_not_exists(game_id, ep_number)
+                        video_file = ""
+                        for fname in os.listdir(full_path):
+                            if fname.endswith((".mkv", ".mp4")):
+                                video_file = os.path.join(full_path, fname)
+                                if fname.endswith(".mp4"):
+                                    break
+                        add_episode_if_not_exists(
+                            game_id, ep_number, folder_path=full_path, video_path=video_file
+                        )
 
-        episodes = get_episodes(game_id)
+        hostings = get_videohostings()
+        episodes = get_episodes_full(game_id)
 
-        # --- ДОБАВЛЯЕМ ЭТУ СТРОКУ ---
-        self.table.clearContents() # Жестко стираем все старые ячейки перед отрисовкой новых
-        # ----------------------------
+        uploads_map = {}
+        urls_map = {}
+        for ep in episodes:
+            eid = ep["id"]
+            uploads_map[eid] = set(get_uploads(eid))
+            for h_id, h_key, h_name in hostings:
+                urls_map[(eid, h_id)] = get_upload_url(eid, h_id)
 
-        self.table.setRowCount(len(episodes))
-
-        for row_idx, ep in enumerate(episodes):
-            ep_id, ep_number, ep_title, db_size, db_duration, pub_date, shorts_count = ep
-            ep_folder = os.path.join(folder_path, f"ep{ep_number}")
-            folder_exists = os.path.exists(ep_folder)
-
-            display_ep_text = f"{_('lbl_episode')} {ep_number}"
-            if ep_title:
-                display_ep_text += f" {ep_title}"
-                
-            ep_item = QTableWidgetItem(display_ep_text)
-            ep_item.setData(Qt.ItemDataRole.UserRole, ep_id)
-            ep_item.setData(Qt.ItemDataRole.UserRole + 1, ep_title)
-            ep_item.setData(Qt.ItemDataRole.UserRole + 2, ep_number)
-
-            if not folder_exists:
-                ep_item.setBackground(get_color("deleted_folder", current_theme))
-                ep_item.setToolTip(_("tooltip_sources_deleted_from_disk"))
-            self.table.setItem(row_idx, 0, ep_item)
-
-            if folder_exists:
-                video_file = None
-                for file in os.listdir(ep_folder):
-                    if file.endswith(('.mkv', '.mp4')):
-                        video_file = os.path.join(ep_folder, file)
-                        if file.endswith('.mp4'):
-                            break
-
-                size_text = "..."
-                duration_text = "..."
-
-                if video_file:
-                    if db_size != '0' and db_duration != '0':
-                        size_text = db_size
-                        duration_text = db_duration
-                    else:
-                        size_bytes = os.path.getsize(video_file)
-                        size_text = self.get_format_size(size_bytes)
-                        duration_text = self.get_video_duration(video_file)
-                        update_episode_metadata(ep_id, size_text, duration_text)
-                else:
-                    size_text = _("lbl_no_file")
-                    duration_text = "-"
-
-                self.table.setItem(row_idx, 1, QTableWidgetItem(size_text)) 
-                self.table.setItem(row_idx, 2, QTableWidgetItem(duration_text))
-
-                # --- НОВАЯ СЕКЦИЯ: МЕДИАКНОПКИ (Папка и Видео) ---
-                media_widget = QWidget()
-                media_layout = QHBoxLayout(media_widget)
-                media_layout.setContentsMargins(4, 2, 4, 2)
-                
-                folder_btn = QPushButton("📁")
-                folder_btn.setToolTip(_("tooltip_open_episode_folder"))
-                folder_btn.setFixedWidth(30)
-                folder_btn.clicked.connect(lambda checked, p=ep_folder: open_path(p))
-                
-                play_btn = QPushButton("▶️")
-                play_btn.setToolTip(_("tooltip_watch_video"))
-                play_btn.setFixedWidth(30)
-                if video_file:
-                    play_btn.clicked.connect(lambda checked, p=video_file: open_path(p))
-                else:
-                    play_btn.setEnabled(False) # Выключаем кнопку, если видео нет
-                    
-                media_layout.addWidget(folder_btn)
-                media_layout.addWidget(play_btn)
-                media_layout.addStretch()
-                self.table.setCellWidget(row_idx, 3, media_widget) # Теперь это индекс 3
-
-                # --- БЛОК ОПИСАНИЯ И ПРЕВЬЮ (Теперь индексы 4 и 5) ---
-                # Меняем дефолтное имя на notes.txt
-                notes_name = self.config.get("notes_name", "notes.txt") 
-                prev_name = self.config.get("preview_name", "preview.jpg")
-                
-                notes_path = os.path.join(ep_folder, notes_name)
-                prev_path = os.path.join(ep_folder, prev_name)
-
-                # Получаем метаданные из БД для проверки
-                from database import get_episode_metadata
-                ep_meta = get_episode_metadata(ep_id)
-                has_desc = bool(ep_meta[1].strip()) # Проверяем, не пустое ли поле custom_desc
-
-                # Контейнер для ячейки
-                desc_widget = QWidget()
-                desc_layout = QHBoxLayout(desc_widget)
-                desc_layout.setContentsMargins(2, 2, 2, 2)
-                desc_layout.setSpacing(5)
-
-                # Кнопка 1: Метаданные (БД)
-                btn_meta = QPushButton("📝")
-                btn_meta.setToolTip(f"{_('tooltip_description')} (БД)")
-                btn_meta.setFixedWidth(35)
-                btn_meta.clicked.connect(lambda ch, eid=ep_id, enum=ep_number: self.open_metadata_dialog(eid, enum))
-
-                # Кнопка 2: Заметки (Файл)
-                btn_notes = QPushButton("🗒")
-                btn_notes.setToolTip(f"{_('tooltip_description')} ({notes_name})")
-                btn_notes.setFixedWidth(35)
-                # Оставляем вызов старого метода open_notepad
-                btn_notes.clicked.connect(lambda checked, p=notes_path: self.open_notepad(p))
-
-                desc_layout.addWidget(btn_meta)
-                desc_layout.addWidget(btn_notes)
-                desc_layout.addStretch() # Сдвигаем кнопки влево
-
-                # Индикация: светло-зеленый (описание есть), светло-красный (пусто)
-                bg_color = "lightgreen" if has_desc else "lightcoral"
-                desc_widget.setStyleSheet(f"""
-                    QWidget {{ background-color: {bg_color}; }} 
-                    QPushButton {{ background-color: white; font-size: 14px; border: 1px solid #ccc; border-radius: 3px; }}
-                    QPushButton:hover {{ background-color: #f0f0f0; }}
-                """)
-
-                self.table.setCellWidget(row_idx, 4, desc_widget)
-
-                # Превью (Кнопка с иконкой)
-                prev_exists = os.path.exists(prev_path)
-                prev_empty = prev_exists and os.path.getsize(prev_path) < 1024 
-
-                prev_btn = QPushButton("🖼️")
-                prev_btn.setToolTip(f"{_('tooltip_preview')} ({prev_name})")
-                if not prev_exists:
-                    prev_btn.setStyleSheet("background-color: lightcoral; font-size: 14px;")
-                elif prev_empty:
-                    prev_btn.setStyleSheet("background-color: #ffd700; font-size: 14px;")
-                else:
-                    prev_btn.setStyleSheet("background-color: lightgreen; font-size: 14px;")
-                    
-                prev_btn.clicked.connect(lambda checked, p=prev_path: self.open_gimp(p))
-                self.table.setCellWidget(row_idx, 5, prev_btn)
-
-                pub_item = QTableWidgetItem(pub_date if pub_date else _("lbl_not_set"))
-                self.table.setItem(row_idx, 6, pub_item)
-
-                # --- КОЛОНКА ШОРТСОВ ---
-                shorts_btn = QPushButton()
-                if shorts_count > 0:
-                    shorts_btn.setText(f"{_('lbl_shorts_count')}: {shorts_count}")
-                    shorts_btn.setStyleSheet("background-color: #90ee90; color: black;") # Зеленый индикатор
-                else:
-                    shorts_btn.setText(f"+ {_('btn_add')}")
-                
-                # Привязываем вызов менеджера
-                shorts_btn.clicked.connect(lambda checked, e=ep_id, n=ep_number: self.open_shorts_manager(e, n))
-
-                self.table.setCellWidget(row_idx, 7, shorts_btn) # Ставим кнопку в 7-й столбец
-
-            else:
-                # Создаем элементы
-                size_item = QTableWidgetItem(db_size if db_size and db_size != '0' else _("lbl_deleted"))
-                dur_item = QTableWidgetItem(db_duration if db_duration and db_duration != '0' else "-")
-                media_item = QTableWidgetItem("-")
-                desc_item = QTableWidgetItem(_("lbl_deleted"))
-                prev_item = QTableWidgetItem(_("lbl_deleted"))
-                
-                # ДОБАВЛЕНО: Создаем элемент даты для удаленных папок
-                pub_item = QTableWidgetItem(pub_date if pub_date else _("lbl_not_set"))
-
-                shorts_item  = QTableWidgetItem("-")
-
-                # Получаем цвет из нашей глобальной палитры
-                deleted_bg = get_color("deleted_folder", current_theme)
-
-                # Красим их ВСЕ в нужный цвет темы
-                for it in (size_item, dur_item, media_item, desc_item, prev_item, pub_item, shorts_item):
-                    it.setBackground(deleted_bg)
-
-                self.table.setItem(row_idx, 1, size_item)
-                self.table.setItem(row_idx, 2, dur_item)
-                self.table.setItem(row_idx, 3, media_item)
-                self.table.setItem(row_idx, 4, desc_item)
-                self.table.setItem(row_idx, 5, prev_item)
-                self.table.setItem(row_idx, 6, pub_item) # <--- ОБЯЗАТЕЛЬНО ПЕРЕЗАПИСЫВАЕМ СТОЛБЕЦ 6      
-                self.table.setItem(row_idx, 7, shorts_item)
-            
-            # --- ДИНАМИЧЕСКИЕ СТОЛБЦЫ И ССЫЛКИ (Индексы сместились на 8 + col_offset) ---
-            uploads = get_uploads(ep_id) 
-            
-            for col_offset, (h_id, h_key, h_display_name) in enumerate(hostings):
-                cell_widget = QWidget()
-                cell_layout = QHBoxLayout(cell_widget)
-                cell_layout.setContentsMargins(4, 2, 4, 2)
-                
-                # Галочка
-                cb = QCheckBox()
-                cb.setToolTip(_("tooltip_video_uploaded"))
-                cb.setChecked(h_id in uploads)
-                cb.toggled.connect(lambda checked, e=ep_id, h=h_id: toggle_upload(e, h, checked))
-                
-                # Единая умная кнопка ссылки
-                current_url = get_upload_url(ep_id, h_id)
-                link_btn = QPushButton()
-                link_btn.setFixedWidth(35)
-
-                if current_url:
-                    link_btn.setText("🌐")
-                    bg_hex = get_color("deleted_folder", current_theme).name()
-                    link_btn.setStyleSheet(f"background-color: {bg_hex};")
-                    link_btn.setToolTip(f"{_('tooltip_watch_on')} {h_display_name}\n{_("lbl_open_change")}")
-                    link_btn.clicked.connect(lambda checked, url=current_url: webbrowser.open(url))
-                else:
-                    link_btn.setText("✏️")
-                    link_btn.setToolTip(f"{_('tooltip_enter_change_link')} {h_display_name}")
-                    link_btn.clicked.connect(lambda checked, e=ep_id, h=h_id, name=h_display_name: self.open_url_dialog(e, h, name))
-                
-                # ПКМ по самой кнопке всегда открывает окно редактирования ссылки
-                link_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-                link_btn.customContextMenuRequested.connect(lambda pos, e=ep_id, h=h_id, name=h_display_name: self.open_url_dialog(e, h, name))
-                
-                cell_layout.addWidget(cb)
-                cell_layout.addWidget(link_btn)
-                cell_layout.addStretch()
-                
-                self.table.setCellWidget(row_idx, 8 + col_offset, cell_widget)
-
+        self.episodes_panel.populate(
+            episodes=episodes,
+            hostings=hostings,
+            game_folder=folder_path,
+            uploads_map=uploads_map,
+            urls_map=urls_map,
+            probe_callback=self._probe_and_save_video_meta,
+            plugin_actions=self.plugin_ctx.ui.episode_ctx_actions,
+        )
+    
     def open_notepad(self, file_path):
         if not os.path.exists(file_path):
             with open(file_path, 'w', encoding='utf-8') as f:

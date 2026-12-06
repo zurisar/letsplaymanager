@@ -4,55 +4,68 @@ from core.config import _
 from database import get_episodes
 
 class AddEpisodeDialog(QDialog):
-    def __init__(self, parent, games, current_game_id, config): 
+    def __init__(self, parent, games, current_game_id, config, plan_mode: bool = False):
         super().__init__(parent)
-        self.config = config 
-        self.setWindowTitle(f"{_('title_add_episode')} (MKV -> MP4)")
-        self.resize(500, 200)
+        self.config = config
+        self.plan_mode = plan_mode
+
+        if plan_mode:
+            self.setWindowTitle(_("title_plan_episode", "Запланировать эпизод"))
+            self.resize(460, 170)
+        else:
+            self.setWindowTitle(f"{_('title_add_episode')} (MKV -> MP4)")
+            self.resize(500, 200)
 
         layout = QFormLayout(self)
 
-        file_layout = QHBoxLayout()
-        self.file_input = QLineEdit()
-        self.file_input.setReadOnly(True)
-        file_btn = QPushButton(_("btn_select_file"))
-        file_btn.clicked.connect(self.select_file)
-        file_layout.addWidget(self.file_input)
-        file_layout.addWidget(file_btn)
-        layout.addRow(_("lbl_source_file"), file_layout)
+        if not plan_mode:
+            file_layout = QHBoxLayout()
+            self.file_input = QLineEdit()
+            self.file_input.setReadOnly(True)
+            file_btn = QPushButton(_("btn_select_file"))
+            file_btn.clicked.connect(self.select_file)
+            file_layout.addWidget(self.file_input)
+            file_layout.addWidget(file_btn)
+            layout.addRow(_("lbl_source_file"), file_layout)
 
         self.game_selector = QComboBox()
         for game_id, name, folder_path, ai_url, steam_id, desc_template, default_tags in games:
-            self.game_selector.addItem(name, userData={'id': game_id, 'path': folder_path})
+            self.game_selector.addItem(name, userData={"id": game_id, "path": folder_path})
             if game_id == current_game_id:
                 self.game_selector.setCurrentIndex(self.game_selector.count() - 1)
-        
+
         layout.addRow(_("lbl_game"), self.game_selector)
 
         self.ep_spinbox = QSpinBox()
         self.ep_spinbox.setMinimum(1)
         self.ep_spinbox.setMaximum(9999)
         layout.addRow(_("lbl_episode_number"), self.ep_spinbox)
-        
+
         self.game_selector.currentIndexChanged.connect(self.update_episode_number)
         self.update_episode_number()
 
-        # self.convert_checkbox = QCheckBox(_("lbl_push_video_over_ffmpeg"))
-        # self.convert_checkbox.setChecked(True) 
-        self.process_mode_combo = QComboBox()
-        self.process_mode_combo.addItems([
-            _("mode_move_only"), 
-            _("mode_fast_remux"), 
-            _("mode_optimize_edit")
-        ])
-        layout.addRow(f"{_('lbl_action')}:", self.process_mode_combo)
+        if plan_mode:
+            self.title_input = QLineEdit()
+            self.title_input.setPlaceholderText(
+                _("placeholder_planned_ep_title", "Название серии (необязательно)")
+            )
+            layout.addRow(_("lbl_episode_title", "Название серии"), self.title_input)
+        else:
+            self.process_mode_combo = QComboBox()
+            self.process_mode_combo.addItems([
+                _("mode_move_only"),
+                _("mode_fast_remux"),
+                _("mode_optimize_edit"),
+            ])
+            layout.addRow(f"{_('lbl_action')}:", self.process_mode_combo)
 
         btn_layout = QHBoxLayout()
-        self.add_btn = QPushButton(_("btn_add_and_convert"))
-        self.add_btn.clicked.connect(self.accept) 
+        confirm_text = _("btn_plan_confirm", "Запланировать") if plan_mode else _("btn_add_and_convert")
+        self.add_btn = QPushButton(confirm_text)
+        self.add_btn.clicked.connect(self.accept)
         cancel_btn = QPushButton(_("btn_cancel"))
-        cancel_btn.clicked.connect(self.reject) 
-        
+        cancel_btn.clicked.connect(self.reject)
+
         btn_layout.addWidget(self.add_btn)
         btn_layout.addWidget(cancel_btn)
         layout.addRow(btn_layout)

@@ -420,5 +420,15 @@
     "msg_title_confirm": "Confirmation",
     "msg_confirm_close_transcoding": "There are active tasks in the transcoder queue. Stop encoding and exit?",
     "ai_prompt_no_desc": "(not specified — describe the game yourself)",
-    "ai_prompt_no_tags": "(not specified)"
+    "ai_prompt_no_tags": "(not specified)",
+    "col_episode_title": "Episode Title",
+    "lbl_untitled": "Untitled",
+    "status_planned": "Planned",
+    "btn_plan_episode": "Plan Episode",
+    "menu_plan_episode": "Plan Episode",
+    "title_plan_episode": "Plan Episode",
+    "btn_plan_confirm": "Plan",
+    "placeholder_planned_ep_title": "Episode title (optional)",
+    "tooltip_no_video_for_shorts": "Add a video file first",
+    "msg_episode_already_exists": "An episode with this number already exists!"
 }

@@ -1,6 +1,6 @@
 import uuid
 import logging
-from datetime import date
+from datetime import date, datetime
 from core.db.connection import get_connection, get_db_path
 
 # Допустимые статусы эпизода (хранятся как TEXT, список легко расширять без миграции)
@@ -48,7 +48,7 @@ def _backfill_episode_statuses(cursor) -> None:
     updates = []
     for ep_id, has_desc, has_preview, pub_date, video_path, file_size, deleted, uploaded_cnt in rows:
         if total_hostings > 0 and uploaded_cnt >= total_hostings:
-            status = "uploaded" if (pub_date and pub_date > today_iso) else "published"
+            status = "uploaded" if _is_future_date(pub_date) else "published"
         elif deleted == 1:
             # Исходники уже удалены: если хоть куда-то выкладывали — published, иначе archived
             status = "published" if uploaded_cnt > 0 else "archived"
@@ -60,6 +60,18 @@ def _backfill_episode_statuses(cursor) -> None:
         updates.append((status, ep_id))
 
     cursor.executemany("UPDATE episodes SET status = ? WHERE id = ?", updates)
+
+
+def _is_future_date(date_str: str) -> bool:
+    """Корректно сравнивает даты форматов dd.MM.yyyy и YYYY-MM-DD с сегодняшним днём."""
+    if not date_str:
+        return False
+    for fmt in ("%d.%m.%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(date_str.strip(), fmt).date() > date.today()
+        except ValueError:
+            continue
+    return False
 
 
 def ensure_schema_migrations(conn) -> None:

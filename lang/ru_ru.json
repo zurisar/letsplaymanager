@@ -424,6 +424,16 @@
     "msg_title_confirm": "Подтверждение",
     "msg_confirm_close_transcoding": "В очереди транскодера есть активные задачи. Остановить кодирование и закрыть программу?",
     "ai_prompt_no_desc": "(не указано — опиши игру самостоятельно)",
-    "ai_prompt_no_tags": "(не указаны)"
+    "ai_prompt_no_tags": "(не указаны)",
+    "col_episode_title": "Название серии",
+    "lbl_untitled": "Без названия",
+    "status_planned": "Запланирован",
+    "btn_plan_episode": "Запланировать эпизод",
+    "menu_plan_episode": "Запланировать эпизод",
+    "title_plan_episode": "Запланировать эпизод",
+    "btn_plan_confirm": "Запланировать",
+    "placeholder_planned_ep_title": "Название серии (необязательно)",
+    "tooltip_no_video_for_shorts": "Сначала добавьте видеофайл",
+    "msg_episode_already_exists": "Эпизод с таким номером уже существует!"
     
 }

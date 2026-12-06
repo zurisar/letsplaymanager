@@ -141,11 +141,6 @@ class ScheduleDialog(QDialog):
         current_theme = self.config.get("theme", "dark")
         past_bg = get_color("past_date", current_theme)
         future_bg = get_color("future_date", current_theme)
-
-        self.cached_items = combined_list
-        self.update_calendar_highlights(combined_list)
-        if self.selected_game_name:
-            self.highlight_selected_game_dates(self.selected_game_name)
         
         # Гарантируем контрастный шрифт под тему, игнорируя системные артефакты стилей
         text_color = Qt.GlobalColor.white if current_theme == "dark" else Qt.GlobalColor.black
@@ -164,7 +159,10 @@ class ScheduleDialog(QDialog):
             
             # Приоритет: кастомный заголовок из метаданных, затем title из селекта эпизода
             resolved_title = (meta_title or title or "").strip()
-            display_title = f"Ep. {ep_num} {resolved_title}".strip()
+            if resolved_title:
+                display_title = f"Ep. {ep_num} — {resolved_title}"
+            else:
+                display_title = f"Ep. {ep_num} ({_('lbl_untitled', 'Без названия')})"
             
             combined_list.append({
                 "type": "episode",
