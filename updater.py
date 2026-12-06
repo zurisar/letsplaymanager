@@ -114,13 +114,14 @@ def apply_migrations(db_path, old_version, new_version):
             conn.commit()
             logging.info("База данных успешно обновлена до версии 0.7")
 
-        # --- МИГРАЦИЯ ДО ВЕРСИИ 0.9 (Профили кодирования, Transcoder 2.0) ---
+        # --- МИГРАЦИЯ ДО ВЕРСИИ 0.9 (Профили кодирования, Transcoder 2.0, схема 0.9/1.0) ---
         if _ver(old_version) < _ver("0.9"):
             logging.info(f"Запуск обновления БД: с {old_version} до 0.9...")
 
-            # На случай БД, где transcode_profiles ещё не создана
-            from database import init_db
-            init_db()
+            # Гарантируем наличие всех таблиц, не создавая вложенный коннект с блокировкой
+            conn.commit()
+            from core.db.schema import init_db
+            init_db(target_path=db_path)
 
             cursor.execute("PRAGMA table_info(transcode_profiles)")
             prof_cols = [row[1] for row in cursor.fetchall()]
@@ -138,7 +139,6 @@ def apply_migrations(db_path, old_version, new_version):
                         "ADD COLUMN filter_args_json TEXT NOT NULL DEFAULT '[]'"
                     )
 
-                # Порядок и метаданные встроенных профилей — наши, правим всегда
                 for key, meta in BUILTIN_PROFILE_META.items():
                     cursor.execute(
                         "UPDATE transcode_profiles "
@@ -150,6 +150,11 @@ def apply_migrations(db_path, old_version, new_version):
 
             conn.commit()
             logging.info("База данных успешно обновлена до версии 0.9")
+
+        # Идемпотентная доводка схемы (безопасна для любых версий, включая dev-БД 0.9.x)
+        from core.db.schema import ensure_schema_migrations
+        ensure_schema_migrations(conn)
+        conn.commit()
             
     except Exception as e:
         logging.error(f"Критическая ошибка при обновлении БД: {e}")
