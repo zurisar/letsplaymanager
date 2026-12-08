@@ -147,7 +147,14 @@ def parse_probe_json(raw: str, path: str = "") -> MediaInfo | None:
     info.duration = _to_float(fmt.get("duration"))
     info.size = _to_int(fmt.get("size"))
     info.bitrate = _to_int(fmt.get("bit_rate"))
-    info.container = (fmt.get("format_name") or "").split(",")[0]
+    fmt_names = [x.strip().lower() for x in (fmt.get("format_name") or "").split(",") if x.strip()]
+    ext = os.path.splitext(path)[1].lstrip(".").lower() if path else ""
+    if ext and ext in fmt_names:
+        info.container = ext
+    elif ext == "mkv" and "matroska" in fmt_names:
+        info.container = "mkv"
+    else:
+        info.container = fmt_names[0] if fmt_names else ext
 
     for st in streams:
         kind = st.get("codec_type")

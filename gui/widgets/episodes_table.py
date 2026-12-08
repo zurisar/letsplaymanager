@@ -46,6 +46,7 @@ class EpisodesTableWidget(QWidget):
     upload_toggled = pyqtSignal(int, int, bool)            # ep_id, hosting_id, is_checked
     edit_upload_url_requested = pyqtSignal(int, int, str)  # ep_id, hosting_id, hosting_name
     plugin_action_triggered = pyqtSignal(object, int, str) # callback, ep_id, ep_folder
+    transcode_episode_requested = pyqtSignal(str)          # ep_folder
 
     def __init__(self, config, parent=None):
         super().__init__(parent)
@@ -479,6 +480,9 @@ class EpisodesTableWidget(QWidget):
         cut_shorts_action = menu.addAction(f"✂️ {_('menu_cut_shorts')}")
         cut_shorts_action.setEnabled(has_video)
 
+        transcode_action = menu.addAction(f"🎞️ {_('menu_open_in_transcoder')}")
+        transcode_action.setEnabled(has_video)
+
         plugin_actions = {}
         if self._plugin_actions:
             menu.addSeparator()
@@ -506,7 +510,15 @@ class EpisodesTableWidget(QWidget):
             self.edit_date_requested.emit(ep_id, date_item.text() if date_item else "")
         elif action == cut_shorts_action:
             self.cut_shorts_requested.emit(ep_folder)
+        elif action == transcode_action:
+            self.transcode_episode_requested.emit(ep_folder)
         elif action in plugin_actions:
             self.plugin_action_triggered.emit(plugin_actions[action], ep_id, ep_folder)
         elif action == delete_action:
             self.delete_episode_requested.emit(ep_id, ep_folder)
+
+    def get_selected_episode_meta(self) -> dict | None:
+        row = self.table.currentRow()
+        if row < 0:
+            return None
+        return self._get_row_meta(row)

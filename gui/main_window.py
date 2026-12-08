@@ -179,7 +179,8 @@ class LetsPlayManager(QMainWindow):
         self.episodes_panel = EpisodesTableWidget(self.config, self)
         self.episodes_panel.add_episode_requested.connect(self.show_add_episode_dialog)
         self.episodes_panel.plan_episode_requested.connect(self.show_plan_episode_dialog)
-        self.episodes_panel.compress_requested.connect(self.open_transcoder_dialog)
+        self.episodes_panel.compress_requested.connect(self.open_transcoder_for_selected_episode)
+        self.episodes_panel.transcode_episode_requested.connect(self.open_transcoder_for_folder)
         self.episodes_panel.edit_title_requested.connect(self.on_edit_episode_title)
         self.episodes_panel.edit_date_requested.connect(self.on_edit_publish_date)
         self.episodes_panel.open_metadata_requested.connect(self.open_metadata_dialog)
@@ -521,24 +522,62 @@ class LetsPlayManager(QMainWindow):
         if reply == QMessageBox.StandardButton.Yes:
             webbrowser.open(url)
 
+    @staticmethod
+    def _find_episode_video(ep_folder: str) -> str | None:
+        if not ep_folder or not os.path.exists(ep_folder):
+            return None
+        video_file = None
+        for file in os.listdir(ep_folder):
+            if file.lower().endswith((".mkv", ".mp4", ".mov", ".avi")):
+                video_file = os.path.join(ep_folder, file)
+                if file.lower().endswith(".mp4"):
+                    break
+        return video_file
+
+    def open_transcoder_dialog(self, _checked: bool = False, source_file: str = ""):
+        """Открывает немодальное окно транскодера."""
+        qm = self.get_transcode_queue()
+        if not hasattr(self, "_transcoder_dialog") or self._transcoder_dialog is None:
+            self._transcoder_dialog = TranscoderDialog(self, self.config, qm)
+        else:
+            self._transcoder_dialog._reload_all_profile_combos()
+
+        if isinstance(source_file, str) and source_file:
+            self._transcoder_dialog.load_source_file(source_file, tab_index=0)
+
+        self._transcoder_dialog.show()
+        self._transcoder_dialog.raise_()
+        self._transcoder_dialog.activateWindow()
+
+    def open_transcoder_for_folder(self, ep_folder: str):
+        """Открывает транскодер с видеофайлом указанной папки эпизода."""
+        video_file = self._find_episode_video(ep_folder)
+        if not video_file:
+            QMessageBox.warning(self, _("msg_title_error"), _("msg_source_video_not_found"))
+            return
+        self.open_transcoder_dialog(source_file=video_file)
+
+    def open_transcoder_for_selected_episode(self):
+        """Кнопка «Сжать эпизод»: подставляет видео выделенного эпизода, либо открывает пустой транскодер."""
+        meta = self.episodes_panel.get_selected_episode_meta()
+        video_file = self._find_episode_video(meta["folder"]) if meta else ""
+        self.open_transcoder_dialog(source_file=video_file or "")
+    
     def open_shorts_cutter(self, ep_folder):
         if not os.path.exists(ep_folder):
             QMessageBox.warning(self, _("msg_title_error"), _("msg_ep_folder_not_found"))
             return
-            
-        video_file = None
-        for file in os.listdir(ep_folder):
-            if file.endswith(('.mkv', '.mp4')):
-                video_file = os.path.join(ep_folder, file)
-                if file.endswith('.mp4'): break
-                
+
+        video_file = self._find_episode_video(ep_folder)
         if video_file:
-            dialog = ShortsCutterDialog(self, video_file)
+            meta = self.episodes_panel.get_selected_episode_meta()
+            ep_id = meta["id"] if meta and meta.get("folder") == ep_folder else None
+            dialog = ShortsCutterDialog(self, video_file, episode_id=ep_id)
             dialog.exec()
             self.update_table()
         else:
             QMessageBox.warning(self, _("msg_title_error"), _("msg_source_video_not_found"))
-    
+
     def refresh_episode_data(self, ep_id, ep_folder):
         if not os.path.exists(ep_folder):
             QMessageBox.warning(self, _("msg_title_error"), _("msg_ep_folder_not_found"))
@@ -731,11 +770,17 @@ class LetsPlayManager(QMainWindow):
             self._transcode_queue = TranscodeQueueManager(self)
         return self._transcode_queue
 
-    def open_transcoder_dialog(self):
-        """Открывает немодальное окно очереди транскодирования."""
+    def open_transcoder_dialog(self, _checked: bool = False, source_file: str = ""):
+        """Открывает немодальное окно транскодера."""
         qm = self.get_transcode_queue()
         if not hasattr(self, "_transcoder_dialog") or self._transcoder_dialog is None:
             self._transcoder_dialog = TranscoderDialog(self, self.config, qm)
+        else:
+            self._transcoder_dialog._reload_all_profile_combos()
+
+        if isinstance(source_file, str) and source_file:
+            self._transcoder_dialog.load_source_file(source_file, tab_index=0)
+
         self._transcoder_dialog.show()
         self._transcoder_dialog.raise_()
         self._transcoder_dialog.activateWindow()

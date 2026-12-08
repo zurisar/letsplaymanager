@@ -120,6 +120,12 @@ DEFAULT_TRANSCODE_PROFILES = [
     ("cpu_x265", "profile_cpu_x265", "ffmpeg",
      ["-c:v", "libx265", "-preset", "fast", "-crf", "23", "-movflags", "+faststart"],
      ["-c:a", "aac", "-b:a", "320k"], 1, 65, ".mp4", "none", "profile_cpu_x265_desc", []),
+    ("qsv_hevc", "profile_qsv_hevc", "ffmpeg",
+     ["-c:v", "hevc_qsv", "-preset", "medium", "-global_quality", "23", "-movflags", "+faststart"],
+     ["-c:a", "aac", "-b:a", "320k"], 1, 46, ".mp4", "qsv", "profile_qsv_hevc_desc", []),
+    ("qsv_h264", "profile_qsv_h264", "ffmpeg",
+     ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", "21", "-movflags", "+faststart"],
+     ["-c:a", "aac", "-b:a", "320k"], 1, 48, ".mp4", "qsv", "profile_qsv_h264_desc", []),
 ]
 
 
@@ -178,6 +184,10 @@ def save_custom_transcode_profile(
     audio_args: list[str],
     mode: str = "ffmpeg",
     sort_order: int = 200,
+    filter_args: list[str] | None = None,
+    ext: str = ".mp4",
+    hwaccel: str = "none",
+    description: str = "",
 ) -> None:
     with get_connection() as conn:
         cursor = conn.cursor()
@@ -189,14 +199,19 @@ def save_custom_transcode_profile(
         cursor.execute(
             """
             INSERT INTO transcode_profiles
-            (profile_key, name, mode, video_args_json, audio_args_json, is_builtin, sort_order)
-            VALUES (?, ?, ?, ?, ?, 0, ?)
+            (profile_key, name, mode, video_args_json, audio_args_json, filter_args_json,
+             is_builtin, sort_order, ext, hwaccel, description)
+            VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
             ON CONFLICT(profile_key) DO UPDATE SET
                 name = excluded.name,
                 mode = excluded.mode,
                 video_args_json = excluded.video_args_json,
                 audio_args_json = excluded.audio_args_json,
-                sort_order = excluded.sort_order
+                filter_args_json = excluded.filter_args_json,
+                sort_order = excluded.sort_order,
+                ext = excluded.ext,
+                hwaccel = excluded.hwaccel,
+                description = excluded.description
             """,
             (
                 profile_key,
@@ -204,7 +219,11 @@ def save_custom_transcode_profile(
                 mode,
                 json.dumps(video_args, ensure_ascii=False),
                 json.dumps(audio_args, ensure_ascii=False),
+                json.dumps(filter_args or [], ensure_ascii=False),
                 sort_order,
+                ext or ".mp4",
+                hwaccel or "none",
+                description or "",
             ),
         )
 

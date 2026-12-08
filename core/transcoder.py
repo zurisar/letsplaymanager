@@ -1,4 +1,5 @@
 import os
+import glob
 import shutil
 import time
 import uuid
@@ -76,6 +77,212 @@ def get_profile_by_key(profile_key: str) -> dict:
         "is_builtin": True,
     }
 
+CODEC_SETTING_HWACCEL: dict[str, str] = {
+    "h264_cpu": "none", "libx264": "none", "cpu_x264": "none",
+    "h265_cpu": "none", "hevc_cpu": "none", "libx265": "none", "cpu_x265": "none",
+    "h264_nvenc": "nvenc", "hevc_nvenc": "nvenc", "nvenc_h264": "nvenc", "nvenc_hevc": "nvenc",
+    "h264_amf": "amf", "hevc_amf": "amf", "amf_h264": "amf", "amf_hevc": "amf",
+    "h264_qsv": "qsv", "hevc_qsv": "qsv", "qsv_h264": "qsv", "qsv_hevc": "qsv",
+    "h264_vaapi": "vaapi", "hevc_vaapi": "vaapi", "vaapi_h264": "vaapi", "vaapi_hevc": "vaapi",
+}
+
+
+def resolve_hwaccel_from_setting(default_codec: str) -> str:
+    """Определяет архитектуру (nvenc/amf/qsv/vaapi/none) по значению default_codec из настроек."""
+    raw = (default_codec or "").strip().lower()
+    if raw in CODEC_SETTING_HWACCEL:
+        return CODEC_SETTING_HWACCEL[raw]
+    for family in ("nvenc", "amf", "qsv", "vaapi"):
+        if family in raw:
+            return family
+    return "none"
+
+
+def _codec_universality_rank(profile: dict) -> int:
+    """H.264 (0) приоритетнее H.265/HEVC (1) и остальных (2)."""
+    blob = f"{profile.get('key', '')} {' '.join(profile.get('video_args') or [])}".lower()
+    if "264" in blob or "avc" in blob:
+        return 0
+    if "265" in blob or "hevc" in blob:
+        return 1
+    return 2
+
+
+def get_profile_weight(profile: dict, default_codec: str = "") -> int:
+    """Динамический вес профиля относительно выбранной в настройках архитектуры.
+
+    <= 5   — пользовательские профили
+    9..11  — профили архитектуры из настроек (H.264 приоритетнее H.265)
+    30     — remux
+    49..51 — CPU-профили (резерв, если в настройках выбран GPU)
+    100    — несовместимые аппаратные архитектуры (скрываются при weight > 90)
+    """
+    target_hw = resolve_hwaccel_from_setting(default_codec)
+    hw = (profile.get("hwaccel") or "none").lower()
+    is_h264 = _codec_universality_rank(profile) == 0
+
+    if not profile.get("is_builtin", True):
+        base = 0 if hw in (target_hw, "none") else 2
+        return base - 1 if is_h264 else base
+
+    if profile.get("key") == "remux":
+        return 30
+
+    if hw == target_hw:
+        return 9 if is_h264 else 10
+
+    if hw == "none":
+        return 49 if is_h264 else 50
+
+    return 100
+
+
+def get_sorted_profiles(
+    default_codec: str = "",
+    exclude_keys: tuple[str, ...] = ("move_only",),
+    max_weight: int | None = 90,
+) -> list[dict]:
+    """Возвращает отсортированные по весу профили (по умолчанию скрывая несовместимые > 90)."""
+    profiles = [p for p in get_all_profiles() if p["key"] not in exclude_keys]
+    weighted: list[tuple[int, int, dict]] = []
+    for prof in profiles:
+        w = get_profile_weight(prof, default_codec)
+        if max_weight is not None and w > max_weight:
+            continue
+        weighted.append((w, int(prof.get("sort_order", 100)), prof))
+
+    weighted.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in weighted]
+
+
+def format_profile_audio_summary(profile: dict) -> str:
+    """Краткое описание аудио-настроек выбранного профиля для вкладки «Аудио»."""
+    v_args = list(profile.get("video_args") or [])
+    a_args = list(profile.get("audio_args") or [])
+
+    if profile.get("key") == "remux" or ("-c" in v_args and "copy" in v_args):
+        return _("audio_summary_copy")
+
+    codec = ""
+    bitrate = ""
+    for i, tok in enumerate(a_args):
+        if tok in ("-c:a", "-acodec") and i + 1 < len(a_args):
+            codec = a_args[i + 1]
+        elif tok in ("-b:a", "-ab") and i + 1 < len(a_args):
+            bitrate = a_args[i + 1]
+
+    if not codec:
+        return _("audio_summary_copy")
+    if codec == "copy":
+        return _("audio_summary_copy")
+    return f"{codec.upper()}" + (f", {bitrate}" if bitrate else "")
+
+def format_filesize(size_bytes: int | float) -> str:
+    """Форматирует байты в МБ или ГБ."""
+    mb = max(0.0, float(size_bytes)) / (1024 * 1024)
+    if mb >= 1024.0:
+        return f"{mb / 1024.0:.2f} GB"
+    return f"{mb:.1f} MB"
+
+
+def _parse_bitrate_mbps(token: str) -> float | None:
+    raw = (token or "").strip().lower()
+    if not raw:
+        return None
+    try:
+        if raw.endswith("m"):
+            return float(raw[:-1])
+        if raw.endswith("k"):
+            return float(raw[:-1]) / 1000.0
+        return float(raw) / 1_000_000.0
+    except ValueError:
+        return None
+
+
+def describe_profile_target(
+    profile: dict,
+    bitrate_mbps: int | None = None,
+    target_fps: int | None = None,
+    source_path: str = "",
+) -> dict:
+    """Возвращает структурированное описание итоговых параметров кодирования."""
+    v_args = list(profile.get("video_args") or [])
+    a_args = list(profile.get("audio_args") or [])
+    is_remux = profile.get("key") == "remux" or ("-c" in v_args and "copy" in v_args)
+
+    v_codec = "copy"
+    rc_label = ""
+    explicit_v_mbps: float | None = float(bitrate_mbps) if bitrate_mbps else None
+
+    if not is_remux:
+        for i, tok in enumerate(v_args):
+            if tok in ("-c:v", "-vcodec") and i + 1 < len(v_args):
+                v_codec = v_args[i + 1]
+            elif explicit_v_mbps is None and tok == "-b:v" and i + 1 < len(v_args):
+                explicit_v_mbps = _parse_bitrate_mbps(v_args[i + 1])
+            elif tok in ("-crf", "-cq", "-qp", "-qp_p", "-global_quality") and i + 1 < len(v_args):
+                rc_label = f"{tok.lstrip('-').upper()} {v_args[i + 1]}"
+
+    audio_mbps = 0.0
+    for i, tok in enumerate(a_args):
+        if tok in ("-b:a", "-ab") and i + 1 < len(a_args):
+            parsed = _parse_bitrate_mbps(a_args[i + 1])
+            if parsed is not None:
+                audio_mbps = parsed
+    if audio_mbps == 0.0 and not is_remux:
+        audio_mbps = 0.192
+
+    if is_remux:
+        rate_text = _("lbl_rate_stream_copy")
+    elif explicit_v_mbps is not None:
+        rate_text = f"{explicit_v_mbps:g} Mbps"
+    elif rc_label:
+        rate_text = rc_label
+    else:
+        rate_text = _("lbl_bitrate_auto_profile")
+
+    ext = get_profile_output_ext(profile.get("key", "remux"), source_path).lstrip(".").upper()
+    return {
+        "is_remux": is_remux,
+        "container": ext or "MP4",
+        "vcodec": _("audio_summary_copy") if is_remux else v_codec,
+        "rate_text": rate_text,
+        "video_mbps": explicit_v_mbps,
+        "audio_mbps": audio_mbps,
+        "audio_text": format_profile_audio_summary(profile),
+        "fps_text": f"{target_fps} FPS" if (target_fps and not is_remux) else _("fps_original"),
+    }
+
+
+def estimate_output_size_bytes(
+    info: MediaInfo | None,
+    profile: dict,
+    bitrate_mbps: int | None = None,
+    source_path: str = "",
+) -> int | None:
+    """Примерный размер выходного файла в байтах (None, если используется VBR CRF/CQ/CQP без битрейта)."""
+    if not info or info.duration <= 0:
+        return None
+    target = describe_profile_target(profile, bitrate_mbps=bitrate_mbps, source_path=source_path)
+    if target["is_remux"]:
+        return info.size if info.size > 0 else None
+    if target["video_mbps"] is None:
+        return None
+    audio_mbps = target["audio_mbps"] if info.has_audio else 0.0
+    total_mb = ((target["video_mbps"] + audio_mbps) * info.duration) / 8.0
+    return int(total_mb * 1024 * 1024)
+
+def pick_default_profile_key(config: dict | None, profiles: list[dict]) -> str:
+    """Выбирает профиль по умолчанию: последний использованный в транскодере, иначе первый из отсортированных."""
+    if not profiles:
+        return "remux"
+    valid_keys = {p["key"] for p in profiles}
+    last_key = (config or {}).get("last_transcoder_profile", "")
+    if last_key in valid_keys:
+        return last_key
+    return profiles[0]["key"]
+
+
 def get_vaapi_device() -> str:
     """Render-узел для VAAPI. Пустая строка, если устройств нет (обычно Windows/macOS)."""
     override = os.environ.get("LPM_VAAPI_DEVICE", "").strip()
@@ -95,6 +302,7 @@ def profile_requirement_error(profile: dict) -> str:
         if "-vaapi_device" not in video_args and not get_vaapi_device():
             return "err_vaapi_unavailable"
     return ""
+
 
 def get_media_duration(filepath: str) -> float:
     """Совместимость: длительность через ffprobe (синхронно, для одного файла)."""
@@ -128,6 +336,7 @@ def build_ffmpeg_command(
     bitrate_mbps: int | None = None,
     custom_args: list[str] | None = None,
     info: MediaInfo | None = None,
+    target_fps: int | None = None,
 ) -> list[str]:
     """CLI-команда FFmpeg из профиля БД."""
     if custom_args is not None:
@@ -142,6 +351,17 @@ def build_ffmpeg_command(
         video_args = _strip_rate_control(video_args)
         rate = f"{bitrate_mbps}M"
         video_args += ["-b:v", rate, "-maxrate", rate, "-bufsize", f"{bitrate_mbps * 2}M"]
+
+    if target_fps and target_fps > 0 and profile.get("key") != "remux":
+        cleaned: list[str] = []
+        i = 0
+        while i < len(video_args):
+            if video_args[i] == "-r":
+                i += 2
+                continue
+            cleaned.append(video_args[i])
+            i += 1
+        video_args = cleaned + ["-r", str(int(target_fps))]
 
     # -vaapi_device — входная опция, строго до -i
     input_args: list[str] = []
@@ -161,7 +381,11 @@ class TranscodeTask:
     output_path: str
     profile_key: str = "remux"
     bitrate_mbps: int | None = None
+    target_fps: int | None = None
     custom_args: list[str] | None = None
+    raw_args: list[str] | None = None
+    expected_duration: float | None = None
+    temp_files: list[str] = field(default_factory=list)
     delete_source: bool = False
     meta: dict = field(default_factory=dict)
 
@@ -273,6 +497,25 @@ class _TranscodeRunner(QObject):
             self.task.progress = 0
             self.task.error_message = ""
 
+            # Если команду собрал SegmentEngine — идём напрямую в FFmpeg
+            if self.task.raw_args is not None:
+                if self.task.input_path and self._same_paths():
+                    self._finish(False, _("err_same_paths"))
+                    return
+                if self.task.expected_duration and self.task.expected_duration > 0:
+                    self._duration = float(self.task.expected_duration)
+                    self.task.duration = self._duration
+                    self._start_ffmpeg()
+                    return
+                if self.task.input_path and os.path.exists(self.task.input_path):
+                    self.log.emit("PROBE: " + self.task.input_path)
+                    self._probe = FFprobeProcess(self.task.input_path, parent=self)
+                    self._probe.finished.connect(self._on_probed)
+                    self._probe.start()
+                    return
+                self._start_ffmpeg()
+                return
+
             if self._profile.get("mode") == "move" and self.task.custom_args is None:
                 self._start_copy()
                 return
@@ -336,15 +579,20 @@ class _TranscodeRunner(QObject):
             self._finish(False, str(e))
             return
 
-        cmd = build_ffmpeg_command(
-            input_path=self.task.input_path,
-            output_path=self.task.output_path,
-            profile_key=self.task.profile_key,
-            bitrate_mbps=self.task.bitrate_mbps,
-            custom_args=self.task.custom_args,
-            info=self._info,
-        )
-        self._ffmpeg = FFmpegProcess.from_command(cmd, duration=self._duration, parent=self)
+        if self.task.raw_args is not None:
+            self._ffmpeg = FFmpegProcess(self.task.raw_args, duration=self._duration, parent=self)
+        else:
+            cmd = build_ffmpeg_command(
+                input_path=self.task.input_path,
+                output_path=self.task.output_path,
+                profile_key=self.task.profile_key,
+                bitrate_mbps=self.task.bitrate_mbps,
+                custom_args=self.task.custom_args,
+                info=self._info,
+                target_fps=self.task.target_fps,
+            )
+            self._ffmpeg = FFmpegProcess.from_command(cmd, duration=self._duration, parent=self)
+
         self._ffmpeg.progress.connect(self._on_progress)
         self._ffmpeg.log_line.connect(self.log)
         self._ffmpeg.finished.connect(self._on_ffmpeg_finished)
@@ -409,11 +657,21 @@ class _TranscodeRunner(QObject):
         except OSError:
             pass
 
+    def _cleanup_temp_files(self) -> None:
+        for path in self.task.temp_files:
+            if path and os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+
     def _finish(self, ok: bool, message: str, canceled: bool = False) -> None:
         if self._done:
             return
         self._done = True
+        self._cleanup_temp_files()
         self.done.emit(ok, message, canceled)
+
 
 class TranscodeQueueManager(QObject):
     """Управляет очередью задач транскодирования и последовательным запуском воркеров."""
