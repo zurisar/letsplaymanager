@@ -59,6 +59,7 @@ from gui.dialogs.profile_settings_dialog import ProfileSettingsDialog
 from gui.dialogs.episode_metadata_dialog import EpisodeMetadataDialog
 from gui.dialogs.plugins_dialog import PluginsDialog
 from gui.dialogs.transcoder_dialog import TranscoderDialog
+from gui.dialogs.extras_dialog import ExtrasManagerDialog
 
 # --- ВИДЖЕТЫ ---
 from gui.widgets.episodes_table import EpisodesTableWidget
@@ -334,6 +335,12 @@ class LetsPlayManager(QMainWindow):
         schedule_act.triggered.connect(self.open_schedule)
         tools_menu.addAction(schedule_act)
 
+        tools_menu.addSeparator()
+
+        extras_act = QAction(_("menu_extras"), self)
+        extras_act.triggered.connect(self.open_extras_dialog)
+        tools_menu.addAction(extras_act)
+
         # --- 5. Меню "Настройки" ---
         settings_menu = self.menu_bar.addMenu(_("menu_settings"))
         
@@ -359,6 +366,16 @@ class LetsPlayManager(QMainWindow):
         about_menu.addAction(about_act)
         
         about_menu.addSeparator()
+
+        website_act = QAction(_("menu_website"), self)
+        website_act.triggered.connect(lambda: webbrowser.open("https://lpm-app.ru"))
+        about_menu.addAction(website_act)
+
+        docs_act = QAction(_("menu_docs"), self)
+        docs_act.triggered.connect(lambda: webbrowser.open("https://lpm-app.ru/docs/"))
+        about_menu.addAction(docs_act)
+        
+        about_menu.addSeparator()
         
         github_act = QAction("GitHub", self)
         github_act.triggered.connect(lambda: webbrowser.open("https://github.com/zurisar/letsplaymanager"))
@@ -372,6 +389,10 @@ class LetsPlayManager(QMainWindow):
         dialog = ScheduleDialog(self, self.config)
         dialog.exec()
     
+    def open_extras_dialog(self):
+        dlg = ExtrasManagerDialog(self)
+        dlg.exec()
+
     def edit_current_game(self):
         current_index = self.game_selector.currentIndex()
         if current_index == -1:

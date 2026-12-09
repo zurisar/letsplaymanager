@@ -1,0 +1,11 @@
+{
+    "name": "OBS Markers",
+    "version": "1.0.0",
+    "files": [
+        "obs_markers.lua"
+    ],
+    "readme": {
+        "ru_ru": "Плагин для OBS Studio, который сохраняет JSON-файл с временными метками во время записи видео.\n\nПосле установки:\n1. Откройте OBS Studio.\n2. Перейдите в Инструменты -> Скрипты.\n3. Нажмите '+' и выберите obs_markers.lua.",
+        "en_us": "OBS Studio plugin that saves a JSON file with timestamps during video recording.\n\nAfter installation:\n1. Open OBS Studio.\n2. Go to Tools -> Scripts.\n3. Click '+' and select obs_markers.lua."
+    }
+}

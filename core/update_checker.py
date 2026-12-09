@@ -24,7 +24,7 @@ class UpdateCheckerThread(QThread):
                     latest_data = releases[0]
                     
                     latest_version = latest_data.get("tag_name", "").replace("v", "")
-                    release_url = latest_data.get("html_url", "")
+                    release_url = "https://lpm-app.ru/#download"
                     
                     if self.is_newer_version(APP_VERSION, latest_version):
                         self.update_available.emit(latest_version, release_url)

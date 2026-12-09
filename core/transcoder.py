@@ -177,6 +177,7 @@ def format_profile_audio_summary(profile: dict) -> str:
         return _("audio_summary_copy")
     return f"{codec.upper()}" + (f", {bitrate}" if bitrate else "")
 
+
 def format_filesize(size_bytes: int | float) -> str:
     """Форматирует байты в МБ или ГБ."""
     mb = max(0.0, float(size_bytes)) / (1024 * 1024)
@@ -271,6 +272,7 @@ def estimate_output_size_bytes(
     audio_mbps = target["audio_mbps"] if info.has_audio else 0.0
     total_mb = ((target["video_mbps"] + audio_mbps) * info.duration) / 8.0
     return int(total_mb * 1024 * 1024)
+
 
 def pick_default_profile_key(config: dict | None, profiles: list[dict]) -> str:
     """Выбирает профиль по умолчанию: последний использованный в транскодере, иначе первый из отсортированных."""

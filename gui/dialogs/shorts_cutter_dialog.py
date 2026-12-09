@@ -257,8 +257,11 @@ class SegmentSplitWidget(QWidget):
             or self.config.get("renders_folder", "")
             or self.config.get("recordings_folder", "")
         )
+        flt = _("filter_video_files")
+        if "(*." not in flt:
+            flt = "Video Files (*.mp4 *.mkv *.mov *.avi *.flv *.ts *.webm);;All Files (*.*)"
         file, _flt = QFileDialog.getOpenFileName(
-            self, _("dialog_select_source"), start_dir, _("filter_video_files")
+            self, _("dialog_select_source"), start_dir, flt
         )
         if file:
             self.set_source_file(file)

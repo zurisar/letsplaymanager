@@ -6,7 +6,7 @@ class AboutDialog(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
         self.setWindowTitle(_("menu_about"))
-        self.setFixedSize(450, 250)
+        self.setFixedSize(450, 300)
         
         layout = QVBoxLayout(self)
         
@@ -26,9 +26,9 @@ class AboutDialog(QDialog):
         <h2 style='text-align: center; color: {header_color};'>LetsPlayManager v{APP_VERSION}</h2>
         <p style='text-align: center;'>{_('about_desc')}</p>
         <hr>
-        <p><b>{_('about_features_title')}:</b><br>
-        {_('about_features_text')}</p>
         <p><b>{_('about_links_title')}:</b><br>
+        🌐 <a href='https://lpm-app.ru' style='color: {link_color};'>{_('about_website')}</a><br>
+        📖 <a href='https://lpm-app.ru/docs/' style='color: {link_color};'>{_('about_docs')}</a><br>
         🐙 <a href='https://github.com/zurisar/letsplaymanager' style='color: {link_color};'>{_('about_github')}</a><br>
         🟦 <a href='https://vk.ru/zarubagames' style='color: {link_color};'>{_('about_vk')}</a></p>
         <br>

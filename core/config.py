@@ -15,7 +15,7 @@ from PyQt6.QtCore import Qt
 import database
 from database import APP_DATA_DIR, IS_SANDBOX
 
-APP_VERSION = "0.8.2"
+APP_VERSION = "0.8.3"
 DEV_MODE = True
 
 # Теперь config.py лежит в папке core, поэтому BASE_DIR это папка уровнем выше

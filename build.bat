@@ -18,6 +18,7 @@ xcopy /E /I /Y "lang" "dist\LetsPlayManager\lang"
 xcopy /E /I /Y "bin" "dist\LetsPlayManager\bin"
 xcopy /E /I /Y "assets" "dist\LetsPlayManager\assets"
 xcopy /E /I /Y "plugins" "dist\LetsPlayManager\plugins"
+xcopy /E /I /Y "extras" "dist\LetsPlayManager\extras"
 copy /Y "*.txt" "dist\LetsPlayManager\"
 
 echo.

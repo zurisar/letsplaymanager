@@ -2,6 +2,8 @@ __pycache__/
 *.py[cod]
 *$py.class
 .vscode/
+letsplaymanager.code-workspace
+build_full.bat
 run.log
 /build/
 /release/
