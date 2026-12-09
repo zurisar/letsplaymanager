@@ -1,7 +1,7 @@
 import os
 import webbrowser
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QTableWidget,
@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.config import _, get_color, open_path
+from core.media_utils import find_episode_video
 
 
 class EpisodesTableWidget(QWidget):
@@ -40,6 +41,7 @@ class EpisodesTableWidget(QWidget):
     open_shorts_requested = pyqtSignal(int, int)           # ep_id, ep_number
     cut_shorts_requested = pyqtSignal(str)                 # ep_folder
     refresh_video_data_requested = pyqtSignal(int, str)    # ep_id, ep_folder
+    attach_video_requested = pyqtSignal(int)               # ep_number
     delete_episode_requested = pyqtSignal(int, str)        # ep_id, ep_folder
     copy_title_requested = pyqtSignal(int, int)            # ep_id, ep_number
     copy_desc_requested = pyqtSignal(int, int, str)        # ep_id, ep_number, hosting_key
@@ -191,13 +193,7 @@ class EpisodesTableWidget(QWidget):
             ep_folder = ep.get("folder_path") or os.path.join(game_folder, f"ep{ep_number}")
             folder_exists = os.path.exists(ep_folder)
 
-            video_file = None
-            if folder_exists:
-                for fname in os.listdir(ep_folder):
-                    if fname.endswith((".mkv", ".mp4")):
-                        video_file = os.path.join(ep_folder, fname)
-                        if fname.endswith(".mp4"):
-                            break
+            video_file = find_episode_video(ep_folder) if folder_exists else None
 
             # --- Колонка 0: Название серии ---
             if ep_title:
@@ -260,7 +256,13 @@ class EpisodesTableWidget(QWidget):
                     if is_planned:
                         size_item.setForeground(QColor("#3498db"))
                     self.table.setItem(row_idx, 1, size_item)
-                    self.table.setItem(row_idx, 2, QTableWidgetItem("-"))
+
+                    attach_btn = QPushButton("+ 🎬")
+                    attach_btn.setToolTip(_("tooltip_attach_video", "Добавить видеофайл"))
+                    attach_btn.clicked.connect(
+                        lambda checked, enum=ep_number: self.attach_video_requested.emit(enum)
+                    )
+                    self.table.setCellWidget(row_idx, 2, attach_btn)
 
                 # --- Колонка 3: Медиакнопки ---
                 media_widget = QWidget()
@@ -426,6 +428,9 @@ class EpisodesTableWidget(QWidget):
 
                 self.table.setCellWidget(row_idx, 8 + col_offset, cell_widget)
 
+        if episodes:
+            QTimer.singleShot(0, self.table.scrollToBottom)
+
     def _get_row_meta(self, row: int) -> dict | None:
         item = self.table.item(row, 0)
         if not item:
@@ -472,8 +477,13 @@ class EpisodesTableWidget(QWidget):
 
         menu.addSeparator()
 
-        refresh_action = menu.addAction(f"🔄 {_('menu_refresh_video_data')}")
-        refresh_action.setEnabled(has_video)
+        refresh_action = None
+        attach_video_action = None
+        if has_video:
+            refresh_action = menu.addAction(f"🔄 {_('menu_refresh_video_data')}")
+        else:
+            attach_video_action = menu.addAction(f"🎬 {_('menu_attach_video', 'Добавить видео')}")
+            attach_video_action.setEnabled(meta["folder_exists"])
 
         date_action = menu.addAction(f"📅 {_('menu_change_publish_date')}")
 
@@ -505,6 +515,8 @@ class EpisodesTableWidget(QWidget):
             self.copy_desc_requested.emit(ep_id, ep_number, copy_actions[action])
         elif action == refresh_action:
             self.refresh_video_data_requested.emit(ep_id, ep_folder)
+        elif attach_video_action and action == attach_video_action:
+            self.attach_video_requested.emit(ep_number)
         elif action == date_action:
             date_item = self.table.item(row, 6)
             self.edit_date_requested.emit(ep_id, date_item.text() if date_item else "")

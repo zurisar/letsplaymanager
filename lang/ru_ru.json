@@ -570,6 +570,8 @@
     "menu_website": "Официальный сайт",
     "menu_docs": "Документация",
     "about_website": "Официальный сайт (lpm-app.ru)",
-    "about_docs": "Документация и шаблоны"
+    "about_docs": "Документация и шаблоны",
+    "tooltip_attach_video": "Добавить видеофайл",
+    "menu_attach_video": "Добавить видео"
         
 }

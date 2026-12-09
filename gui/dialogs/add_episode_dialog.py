@@ -4,10 +4,19 @@ from core.config import _
 from database import get_episodes
 
 class AddEpisodeDialog(QDialog):
-    def __init__(self, parent, games, current_game_id, config, plan_mode: bool = False):
+    def __init__(
+        self,
+        parent,
+        games,
+        current_game_id,
+        config,
+        plan_mode: bool = False,
+        locked_ep_number: int | None = None,
+    ):
         super().__init__(parent)
         self.config = config
         self.plan_mode = plan_mode
+        self.locked_ep_number = locked_ep_number
 
         if plan_mode:
             self.setWindowTitle(_("title_plan_episode", "Запланировать эпизод"))
@@ -43,6 +52,11 @@ class AddEpisodeDialog(QDialog):
 
         self.game_selector.currentIndexChanged.connect(self.update_episode_number)
         self.update_episode_number()
+
+        if self.locked_ep_number is not None:
+            self.ep_spinbox.setValue(self.locked_ep_number)
+            self.ep_spinbox.setEnabled(False)
+            self.game_selector.setEnabled(False)
 
         if plan_mode:
             self.title_input = QLineEdit()
@@ -91,6 +105,8 @@ class AddEpisodeDialog(QDialog):
                 self.process_mode_combo.setCurrentIndex(1)
 
     def update_episode_number(self):
+        if self.locked_ep_number is not None:
+            return
         current_index = self.game_selector.currentIndex()
         if current_index == -1:
             return

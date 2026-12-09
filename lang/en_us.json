@@ -566,5 +566,7 @@
     "menu_website": "Official Website",
     "menu_docs": "Documentation",
     "about_website": "Official Website (lpm-app.ru)",
-    "about_docs": "Documentation & Templates"
+    "about_docs": "Documentation & Templates",
+    "tooltip_attach_video": "Attach video file",
+    "menu_attach_video": "Attach video"
     }

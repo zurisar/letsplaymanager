@@ -31,6 +31,7 @@ from core.plugin_manager import (
     AppContext, PluginManager, BuiltinPluginIntegrityError,
 )
 from core.transcoder import TranscodeQueueManager
+from core.media_utils import find_episode_video, probe_and_save_video_meta
 
 from database import (
     add_game, get_games, add_episode_if_not_exists, add_planned_episode,
@@ -39,8 +40,8 @@ from database import (
     update_game_ai_url, update_episode_publish_date, update_upload_url,
     mark_episode_deleted, delete_game_full, update_game, check_unpublished_shorts,
     is_game_archived, update_episode_metadata_full, get_episode_metadata,
-    get_game_playlists, update_game_playlists, refresh_published_statuses, APP_DATA_DIR,
-    IS_SANDBOX
+    get_game_playlists, update_game_playlists, refresh_published_statuses, update_episode_paths,
+    APP_DATA_DIR, IS_SANDBOX
 )
 
 # --- ОКНА (ДИАЛОГИ) ---
@@ -198,13 +199,14 @@ class LetsPlayManager(QMainWindow):
         self.episodes_panel.plugin_action_triggered.connect(
             lambda cb, eid, folder: cb(eid, folder)
         )
+        self.episodes_panel.attach_video_requested.connect(self.show_add_episode_dialog)
         main_layout.addWidget(self.episodes_panel)
 
         # Обновляем статусы uploaded -> published по сегодняшней дате
         refresh_published_statuses()
 
         # Загружаем игры при старте
-        self.load_games()
+        self.load_games(restore_last=True)
 
         # Проверка первого запуска (если папки не указаны)
         if not self.config.get("renders_folder") or not self.config.get("recordings_folder"):
@@ -282,6 +284,14 @@ class LetsPlayManager(QMainWindow):
         col_widths = self.episodes_panel.get_column_widths()
         if col_widths:
             self.config["table_column_widths"] = col_widths
+
+        current_index = self.game_selector.currentIndex()
+        if current_index != -1:
+            game_data = self.game_selector.itemData(current_index)
+            if isinstance(game_data, dict) and "id" in game_data:
+                self.config["last_game_id"] = game_data["id"]
+        else:
+            self.config.pop("last_game_id", None)
 
         save_config(self.config)
 
@@ -543,18 +553,6 @@ class LetsPlayManager(QMainWindow):
         if reply == QMessageBox.StandardButton.Yes:
             webbrowser.open(url)
 
-    @staticmethod
-    def _find_episode_video(ep_folder: str) -> str | None:
-        if not ep_folder or not os.path.exists(ep_folder):
-            return None
-        video_file = None
-        for file in os.listdir(ep_folder):
-            if file.lower().endswith((".mkv", ".mp4", ".mov", ".avi")):
-                video_file = os.path.join(ep_folder, file)
-                if file.lower().endswith(".mp4"):
-                    break
-        return video_file
-
     def open_transcoder_dialog(self, _checked: bool = False, source_file: str = ""):
         """Открывает немодальное окно транскодера."""
         qm = self.get_transcode_queue()
@@ -572,7 +570,7 @@ class LetsPlayManager(QMainWindow):
 
     def open_transcoder_for_folder(self, ep_folder: str):
         """Открывает транскодер с видеофайлом указанной папки эпизода."""
-        video_file = self._find_episode_video(ep_folder)
+        video_file = find_episode_video(ep_folder)
         if not video_file:
             QMessageBox.warning(self, _("msg_title_error"), _("msg_source_video_not_found"))
             return
@@ -581,7 +579,7 @@ class LetsPlayManager(QMainWindow):
     def open_transcoder_for_selected_episode(self):
         """Кнопка «Сжать эпизод»: подставляет видео выделенного эпизода, либо открывает пустой транскодер."""
         meta = self.episodes_panel.get_selected_episode_meta()
-        video_file = self._find_episode_video(meta["folder"]) if meta else ""
+        video_file = find_episode_video(meta["folder"]) if meta else ""
         self.open_transcoder_dialog(source_file=video_file or "")
     
     def open_shorts_cutter(self, ep_folder):
@@ -589,7 +587,7 @@ class LetsPlayManager(QMainWindow):
             QMessageBox.warning(self, _("msg_title_error"), _("msg_ep_folder_not_found"))
             return
 
-        video_file = self._find_episode_video(ep_folder)
+        video_file = find_episode_video(ep_folder)
         if video_file:
             meta = self.episodes_panel.get_selected_episode_meta()
             ep_id = meta["id"] if meta and meta.get("folder") == ep_folder else None
@@ -603,20 +601,17 @@ class LetsPlayManager(QMainWindow):
         if not os.path.exists(ep_folder):
             QMessageBox.warning(self, _("msg_title_error"), _("msg_ep_folder_not_found"))
             return
-        
-        video_file = None
-        for file in os.listdir(ep_folder):
-            if file.endswith(('.mkv', '.mp4')):
-                video_file = os.path.join(ep_folder, file)
-                if file.endswith('.mp4'): break
-        
+
+        video_file = find_episode_video(ep_folder)
         if video_file:
-            size_bytes = os.path.getsize(video_file)
-            size_text = self.get_format_size(size_bytes)
-            duration_text = self.get_video_duration(video_file)
-            update_episode_metadata(ep_id, size_text, duration_text)
+            size_text, duration_text = probe_and_save_video_meta(ep_id, video_file)
+            update_episode_paths(ep_id, video_path=video_file)
             self.update_table()
-            QMessageBox.information(self, _("msg_title_done"), f"{_('msg_data_updated')}\n{_('col_size')}: {size_text}\n{_('col_time')}: {duration_text}")
+            QMessageBox.information(
+                self,
+                _("msg_title_done"),
+                f"{_('msg_data_updated')}\n{_('col_size')}: {size_text}\n{_('col_time')}: {duration_text}",
+            )
         else:
             QMessageBox.warning(self, _("msg_title_error"), _("msg_source_video_not_found"))
 
@@ -711,12 +706,6 @@ class LetsPlayManager(QMainWindow):
         self.setup_menu()
         self.episodes_panel.retranslate_ui()
 
-    def _probe_and_save_video_meta(self, ep_id: int, video_file: str) -> tuple[str, str]:
-        size_text = self.get_format_size(os.path.getsize(video_file))
-        duration_text = self.get_video_duration(video_file)
-        update_episode_metadata(ep_id, size_text, duration_text)
-        return size_text, duration_text
-
     def on_edit_episode_title(self, ep_id: int, ep_number: int, current_title: str):
         new_title, ok = QInputDialog.getText(
             self,
@@ -791,21 +780,6 @@ class LetsPlayManager(QMainWindow):
             self._transcode_queue = TranscodeQueueManager(self)
         return self._transcode_queue
 
-    def open_transcoder_dialog(self, _checked: bool = False, source_file: str = ""):
-        """Открывает немодальное окно транскодера."""
-        qm = self.get_transcode_queue()
-        if not hasattr(self, "_transcoder_dialog") or self._transcoder_dialog is None:
-            self._transcoder_dialog = TranscoderDialog(self, self.config, qm)
-        else:
-            self._transcoder_dialog._reload_all_profile_combos()
-
-        if isinstance(source_file, str) and source_file:
-            self._transcoder_dialog.load_source_file(source_file, tab_index=0)
-
-        self._transcoder_dialog.show()
-        self._transcoder_dialog.raise_()
-        self._transcoder_dialog.activateWindow()
-
     def closeEvent(self, event):
         qm = getattr(self, "_transcode_queue", None)
         if qm is not None and qm.has_active_tasks:
@@ -828,17 +802,26 @@ class LetsPlayManager(QMainWindow):
         self._save_window_state()
         event.accept()
         
-    def show_add_episode_dialog(self):
+    def show_add_episode_dialog(self, locked_ep_number=None):
+        if isinstance(locked_ep_number, bool):
+            locked_ep_number = None
+
         games = get_games()
         current_index = self.game_selector.currentIndex()
         if current_index == -1:
             QMessageBox.warning(self, _("msg_title_error"), _("msg_add_game_first"))
             return
-            
+
         current_game_data = self.game_selector.itemData(current_index)
         current_game_id = current_game_data['id']
 
-        dialog = AddEpisodeDialog(self, games, current_game_id, self.config)
+        dialog = AddEpisodeDialog(
+            self,
+            games,
+            current_game_id,
+            self.config,
+            locked_ep_number=locked_ep_number,
+        )
         
         if dialog.exec() == QDialog.DialogCode.Accepted:
             input_file = dialog.file_input.text()
@@ -920,7 +903,7 @@ class LetsPlayManager(QMainWindow):
             QMessageBox.critical(self, _("msg_title_conversion_error"), f"{_('msg_error_occurred')}:\n{message}")
 
     # Загрузка игр из БД в выпадающий список
-    def load_games(self):
+    def load_games(self, restore_last: bool = False):
         self.game_selector.blockSignals(True)
         self.game_selector.clear()
         games = get_games()
@@ -945,6 +928,14 @@ class LetsPlayManager(QMainWindow):
                 'default_tags': default_tags,
                 'playlists': playlists # Передаем словарь в userData
             })
+
+        if restore_last:
+            last_game_id = self.config.get("last_game_id")
+            if last_game_id is not None:
+                for i in range(self.game_selector.count()):
+                    if self.game_selector.itemData(i)["id"] == last_game_id:
+                        self.game_selector.setCurrentIndex(i)
+                        break
             
         self.game_selector.blockSignals(False)
         
@@ -1039,12 +1030,7 @@ class LetsPlayManager(QMainWindow):
                     match = re.search(r"\d+", item)
                     if match:
                         ep_number = int(match.group())
-                        video_file = ""
-                        for fname in os.listdir(full_path):
-                            if fname.endswith((".mkv", ".mp4")):
-                                video_file = os.path.join(full_path, fname)
-                                if fname.endswith(".mp4"):
-                                    break
+                        video_file = find_episode_video(full_path) or ""
                         add_episode_if_not_exists(
                             game_id, ep_number, folder_path=full_path, video_path=video_file
                         )
@@ -1066,7 +1052,7 @@ class LetsPlayManager(QMainWindow):
             game_folder=folder_path,
             uploads_map=uploads_map,
             urls_map=urls_map,
-            probe_callback=self._probe_and_save_video_meta,
+            probe_callback=probe_and_save_video_meta,
             plugin_actions=self.plugin_ctx.ui.episode_ctx_actions,
         )
     
@@ -1111,44 +1097,6 @@ class LetsPlayManager(QMainWindow):
                 subprocess.Popen([gimp_path])
         except Exception as e:
             logging.error(f"{_('log_failed_to_start_gimp')}: {e}")
-
-    def get_format_size(self, size_bytes):
-        if size_bytes == 0:
-            return "0 B"
-        # Массив суффиксов
-        size_name = ("B", "KB", "MB", "GB", "TB")
-        # Высчитываем порядок (0 для B, 1 для KB, 2 для MB и т.д.)
-        i = int(math.floor(math.log(size_bytes, 1024)))
-        p = math.pow(1024, i)
-        s = round(size_bytes / p, 2)
-        return f"{s} {size_name[i]}"
-
-    def get_video_duration(self, filepath):
-        try:
-            # Запускаем ffprobe (он идет в комплекте с ffmpeg)
-            # creationflags=0x08000000 скрывает всплывающее черное окно консоли в Windows
-            result = subprocess.run(
-                [get_tool_path('ffprobe'), '-v', 'error', '-show_entries', 
-                 'format=duration', '-of', 
-                 'default=noprint_wrappers=1:nokey=1', filepath],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                creationflags=0x08000000
-            )
-            # Получаем время в секундах (float)
-            seconds = float(result.stdout.strip())
-            
-            # Конвертируем в HH:MM:SS
-            m, s = divmod(int(seconds), 60)
-            h, m = divmod(m, 60)
-            if h > 0:
-                return f"{h:02d}:{m:02d}:{s:02d}"
-            else:
-                return f"{m:02d}:{s:02d}"
-        except Exception as e:
-            # Если ffprobe не найден или файл сломан
-            return _("status_error")
         
     def open_shorts_manager(self, ep_id=None, ep_number=None):
         current_index = self.game_selector.currentIndex()
