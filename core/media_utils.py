@@ -75,3 +75,26 @@ def probe_and_save_video_meta(ep_id: int, video_file: str) -> tuple[str, str]:
     duration_text = get_video_duration(video_file)
     update_episode_metadata(ep_id, size_text, duration_text)
     return size_text, duration_text
+
+
+def get_folder_size(folder_path: str) -> int:
+    """Рекурсивно возвращает размер папки в байтах (0, если папки нет)."""
+    if not folder_path or not os.path.isdir(folder_path):
+        return 0
+    total = 0
+    stack = [folder_path]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    try:
+                        if entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                        elif entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total

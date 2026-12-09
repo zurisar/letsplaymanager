@@ -31,7 +31,7 @@ from core.plugin_manager import (
     AppContext, PluginManager, BuiltinPluginIntegrityError,
 )
 from core.transcoder import TranscodeQueueManager
-from core.media_utils import find_episode_video, probe_and_save_video_meta
+from core.media_utils import find_episode_video, probe_and_save_video_meta, get_folder_size, format_file_size
 
 from database import (
     add_game, get_games, add_episode_if_not_exists, add_planned_episode,
@@ -61,6 +61,7 @@ from gui.dialogs.episode_metadata_dialog import EpisodeMetadataDialog
 from gui.dialogs.plugins_dialog import PluginsDialog
 from gui.dialogs.transcoder_dialog import TranscoderDialog
 from gui.dialogs.extras_dialog import ExtrasManagerDialog
+from gui.dialogs.archive_dialog import ArchiveDialog
 
 # --- ВИДЖЕТЫ ---
 from gui.widgets.episodes_table import EpisodesTableWidget
@@ -157,6 +158,10 @@ class LetsPlayManager(QMainWindow):
         self.edit_game_btn.clicked.connect(self.edit_current_game)
         top_panel.addWidget(self.edit_game_btn)
         # -----------------------------------
+
+        self.archive_game_btn = QPushButton(f"📦 {_('btn_archive_game', 'В архив')}")
+        self.archive_game_btn.clicked.connect(self.archive_current_game)
+        top_panel.addWidget(self.archive_game_btn)
 
         # --- НОВАЯ КНОПКА УДАЛЕНИЯ ---
         self.delete_game_btn = QPushButton(f"🗑 {_('btn_delete_game')}")
@@ -309,6 +314,16 @@ class LetsPlayManager(QMainWindow):
         edit_game_act = QAction(_("menu_edit_game"), self)
         edit_game_act.triggered.connect(self.edit_current_game) 
         game_menu.addAction(edit_game_act)
+
+        archive_game_act = QAction(_("menu_archive_game", "В архив"), self)
+        archive_game_act.triggered.connect(self.archive_current_game)
+        game_menu.addAction(archive_game_act)
+
+        game_menu.addSeparator()
+
+        games_archive_act = QAction(_("menu_games_archive", "Архив игр"), self)
+        games_archive_act.triggered.connect(self.open_archive_dialog)
+        game_menu.addAction(games_archive_act)
         
         game_menu.addSeparator() # Визуальный разделитель
         
@@ -701,6 +716,7 @@ class LetsPlayManager(QMainWindow):
         self.add_game_btn.setText(_("btn_add_game"))
         self.edit_game_btn.setText(f"✏ {_('btn_edit')}")
         self.delete_game_btn.setText(f"🗑 {_('btn_delete_game')}")
+        self.archive_game_btn.setText(f"📦 {_('btn_archive_game', 'В архив')}")
         self.game_details_panel.retranslate_ui()
         self.menuBar().clear()
         self.setup_menu()
@@ -1302,3 +1318,87 @@ class LetsPlayManager(QMainWindow):
             cp = screen.availableGeometry().center()
             qr.moveCenter(cp)
             self.move(qr.topLeft())
+
+    def archive_current_game(self):
+        current_index = self.game_selector.currentIndex()
+        if current_index == -1:
+            return
+
+        game_name = self.game_selector.currentText().replace(" (S)", "")
+        game_data = self.game_selector.itemData(current_index)
+        game_id = game_data["id"]
+        game_folder = game_data["path"]
+
+        episodes = get_episodes(game_id)
+        if not episodes:
+            DeletionManager.archive_game(game_id, game_folder, delete_files=False)
+            self.load_games()
+            QMessageBox.information(
+                self,
+                _("msg_title_success"),
+                f"{_('msg_game')} '{game_name}' {_('msg_game_archived', 'перемещена в архив.')}",
+            )
+            return
+
+        folder_exists = bool(game_folder and os.path.isdir(game_folder))
+        folder_size_text = format_file_size(get_folder_size(game_folder)) if folder_exists else "0 B"
+
+        msg_box = QMessageBox(self)
+        msg_box.setWindowTitle(_("title_archive_game", "Архивация игры"))
+        msg_box.setIcon(QMessageBox.Icon.Question)
+
+        text = f"{_('msg_archive_game_has_episodes', 'У игры есть эпизоды')}: <b>{len(episodes)}</b>."
+        if folder_exists:
+            text += (
+                f"<br>{_('msg_archive_folder_size_warn', 'Папка игры на диске занимает')}: "
+                f"<b>{folder_size_text}</b>."
+            )
+        msg_box.setTextFormat(Qt.TextFormat.RichText)
+        msg_box.setText(text)
+
+        keep_btn = msg_box.addButton(
+            _("btn_archive_keep_files", "Оставить файлы и в архив"),
+            QMessageBox.ButtonRole.AcceptRole,
+        )
+        del_btn = msg_box.addButton(
+            _("btn_archive_delete_files", "Удалить файлы и в архив"),
+            QMessageBox.ButtonRole.DestructiveRole,
+        )
+        cancel_btn = msg_box.addButton(_("btn_cancel"), QMessageBox.ButtonRole.RejectRole)
+        msg_box.setDefaultButton(cancel_btn)
+        msg_box.exec()
+
+        clicked = msg_box.clickedButton()
+        if clicked == cancel_btn or clicked is None:
+            return
+
+        delete_files = clicked == del_btn
+        if delete_files:
+            confirm = QMessageBox.warning(
+                self,
+                _("msg_title_confirm"),
+                f"{_('msg_confirm_archive_delete_files', 'Вы уверены, что хотите безвозвратно удалить папку игры и все файлы на диске?')}\n\n"
+                f"{game_folder} ({folder_size_text})",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if confirm != QMessageBox.StandardButton.Yes:
+                return
+
+        try:
+            DeletionManager.archive_game(game_id, game_folder, delete_files=delete_files)
+            self.load_games()
+            QMessageBox.information(
+                self,
+                _("msg_title_success"),
+                f"{_('msg_game')} '{game_name}' {_('msg_game_archived', 'перемещена в архив.')}",
+            )
+        except Exception as e:
+            logging.error(f"Ошибка при архивации игры '{game_name}': {e}")
+            QMessageBox.critical(self, _("msg_title_error"), f"{_('msg_error_occurred')}:\n{e}")
+                   
+    def open_archive_dialog(self):
+        dialog = ArchiveDialog(self)
+        dialog.exec()
+        if dialog.changed:
+            self.load_games()

@@ -5,6 +5,8 @@ from core.db.connection import get_connection, get_db_path
 
 # Допустимые статусы эпизода (хранятся как TEXT, список легко расширять без миграции)
 EPISODE_STATUSES = ("planned", "draft", "ready", "uploaded", "published", "archived")
+# Допустимые статусы игры
+GAME_STATUSES = ("active", "shorts_only", "archived")
 
 
 def _get_table_columns(cursor, table_name: str) -> set[str]:
@@ -155,6 +157,33 @@ def ensure_schema_migrations(conn) -> None:
         "ON episode_markers(episode_id, start_sec)"
     )
 
+    # 5. Статусы игры, архивация игр
+
+    if "status" not in game_cols:
+        cursor.execute("ALTER TABLE games ADD COLUMN status TEXT DEFAULT 'active'")
+        # Бэкфилл: игры, где все эпизоды удалены с диска (режим только шортсы) -> shorts_only
+        cursor.execute(
+            """
+            UPDATE games
+            SET status = 'shorts_only'
+            WHERE id IN (
+                SELECT game_id FROM episodes
+                GROUP BY game_id
+                HAVING COUNT(*) > 0 AND SUM(CASE WHEN sources_deleted = 0 THEN 1 ELSE 0 END) = 0
+            )
+            """
+        )
+
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS archived_games (
+            game_id INTEGER PRIMARY KEY,
+            archived_at TEXT NOT NULL,
+            FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
+        )
+        """
+    )
+
 
 def init_db(target_path: str | None = None) -> None:
     """Создаёт базовые таблицы, запускает автомиграции и сидит дефолтные хостинги."""
@@ -186,7 +215,8 @@ def init_db(target_path: str | None = None) -> None:
                 default_tags TEXT DEFAULT '',
                 extra_data TEXT DEFAULT '{}',
                 cover_path TEXT DEFAULT '',
-                sync_uuid TEXT DEFAULT ''
+                sync_uuid TEXT DEFAULT '',
+                status TEXT DEFAULT 'active'
             )
             """
         )

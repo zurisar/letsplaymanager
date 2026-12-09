@@ -133,7 +133,19 @@ class DeletionManager:
                                 item.unlink(missing_ok=True)
                 
                 db.mark_episode_deleted(ep_id)
+            db.set_game_status(game_id, "shorts_only")
         else:
             if game_path.exists():
                 shutil.rmtree(game_path)
             db.delete_game_full(game_id)
+
+    @staticmethod
+    def archive_game(game_id: int, game_folder: str | Path, delete_files: bool = False) -> None:
+        """Переводит игру в архив, опционально удаляя папку игры с диска."""
+        if delete_files:
+            game_path = Path(game_folder)
+            if game_path.exists():
+                shutil.rmtree(game_path)
+            for ep in db.get_episodes(game_id):
+                db.mark_episode_deleted(ep[0])
+        db.archive_game(game_id)

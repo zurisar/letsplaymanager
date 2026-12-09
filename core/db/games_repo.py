@@ -1,6 +1,7 @@
 import os
 import json
 import uuid
+from datetime import date
 from core.db.connection import get_connection
 
 
@@ -47,7 +48,11 @@ def get_games():
     with get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT id, name, folder_path, ai_url, steam_id, desc_template, default_tags FROM games"
+            """
+            SELECT id, name, folder_path, ai_url, steam_id, desc_template, default_tags
+            FROM games
+            WHERE COALESCE(status, 'active') != 'archived'
+            """
         )
         return cursor.fetchall()
 
@@ -203,19 +208,12 @@ def check_unpublished_shorts(game_id):
 
 
 def is_game_archived(game_id):
-    """Проверяет, переведена ли игра в режим архива (исходники удалены, но игра оставлена)."""
+    """Проверяет, находится ли игра в режиме 'только шортсы' (исходники удалены)."""
     with get_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) FROM episodes WHERE game_id = ?", (game_id,))
-        total_episodes = cursor.fetchone()[0]
-        if total_episodes == 0:
-            return False
-        cursor.execute(
-            "SELECT COUNT(*) FROM episodes WHERE game_id = ? AND sources_deleted = 0",
-            (game_id,),
-        )
-        active_episodes = cursor.fetchone()[0]
-        return active_episodes == 0
+        cursor.execute("SELECT status FROM games WHERE id = ?", (game_id,))
+        row = cursor.fetchone()
+        return bool(row and row[0] == "shorts_only")
 
 
 def relocate_games_root(new_renders_folder: str):
@@ -235,3 +233,58 @@ def relocate_games_root(new_renders_folder: str):
                     "UPDATE games SET folder_path = ? WHERE id = ?",
                     (new_path, game_id),
                 )
+
+def set_game_status(game_id: int, status: str) -> None:
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("UPDATE games SET status = ? WHERE id = ?", (status, game_id))
+
+
+def archive_game(game_id: int) -> None:
+    archived_at = date.today().strftime("%d.%m.%Y")
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("UPDATE games SET status = 'archived' WHERE id = ?", (game_id,))
+        cursor.execute(
+            """
+            INSERT INTO archived_games (game_id, archived_at)
+            VALUES (?, ?)
+            ON CONFLICT(game_id) DO UPDATE SET archived_at = excluded.archived_at
+            """,
+            (game_id, archived_at),
+        )
+
+
+def restore_game(game_id: int) -> None:
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("UPDATE games SET status = 'active' WHERE id = ?", (game_id,))
+        cursor.execute("DELETE FROM archived_games WHERE game_id = ?", (game_id,))
+
+
+def get_archived_games() -> list[dict]:
+    """Возвращает список архивных игр с метаданными для окна архива."""
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT g.id, g.name, g.folder_path,
+                   COALESCE(ag.archived_at, '') AS archived_at,
+                   COUNT(e.id) AS episodes_count,
+                   (
+                       SELECT e2.publish_date
+                       FROM episodes e2
+                       WHERE e2.game_id = g.id AND e2.publish_date != ''
+                       ORDER BY e2.number DESC
+                       LIMIT 1
+                   ) AS last_publish_date
+            FROM games g
+            LEFT JOIN archived_games ag ON ag.game_id = g.id
+            LEFT JOIN episodes e ON e.game_id = g.id
+            WHERE g.status = 'archived'
+            GROUP BY g.id
+            ORDER BY g.name COLLATE NOCASE
+            """
+        )
+        keys = ("id", "name", "folder_path", "archived_at", "episodes_count", "last_publish_date")
+        return [dict(zip(keys, row)) for row in cursor.fetchall()]

@@ -572,6 +572,24 @@
     "about_website": "Официальный сайт (lpm-app.ru)",
     "about_docs": "Документация и шаблоны",
     "tooltip_attach_video": "Добавить видеофайл",
-    "menu_attach_video": "Добавить видео"
+    "menu_attach_video": "Добавить видео",
+    "btn_archive_game": "В архив",
+    "menu_archive_game": "В архив",
+    "menu_games_archive": "Архив игр",
+    "title_games_archive": "Архив игр",
+    "title_archive_game": "Архивация игры",
+    "col_episodes_count": "Эпизоды",
+    "col_last_episode_date": "Последний выпуск",
+    "col_archived_date": "Дата архивации",
+    "col_folder_size": "Вес папки",
+    "btn_restore_game": "Вернуть из архива",
+    "btn_delete_forever": "Удалить навсегда",
+    "msg_game_restored": "возвращена из архива.",
+    "msg_archive_game_has_episodes": "У игры есть эпизоды",
+    "msg_archive_folder_size_warn": "Папка игры на диске занимает",
+    "btn_archive_keep_files": "Оставить файлы и в архив",
+    "btn_archive_delete_files": "Удалить файлы и в архив",
+    "msg_game_archived": "перемещена в архив.",
+    "msg_confirm_archive_delete_files": "Вы уверены, что хотите безвозвратно удалить папку игры и все файлы на диске?"
         
 }

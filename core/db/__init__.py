@@ -25,6 +25,10 @@ from core.db.games_repo import (
     check_unpublished_shorts,
     is_game_archived,
     relocate_games_root,
+    set_game_status,
+    archive_game,
+    restore_game,
+    get_archived_games,
 )
 from core.db.episodes_repo import (
     add_episode_if_not_exists,
