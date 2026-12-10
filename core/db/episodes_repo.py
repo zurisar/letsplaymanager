@@ -78,31 +78,126 @@ def get_episodes(game_id):
         return cursor.fetchall()
 
 
-def get_episodes_full(game_id: int) -> list[dict]:
-    """Расширенная выборка эпизодов со статусом, custom_title, описанием и счётчиками."""
+def get_episodes_full(
+    game_id: int | None = None,
+    statuses: tuple[str, ...] | list[str] | None = None,
+    has_publish_date: bool | None = None,
+    only_active_games: bool = True,
+    limit: int | None = None,
+) -> list[dict]:
+    """Расширенная выборка эпизодов со статусом, метаданными, данными игры и счётчиками."""
+    conditions: list[str] = []
+    params: list = []
+
+    if game_id is not None:
+        conditions.append("e.game_id = ?")
+        params.append(game_id)
+    elif only_active_games:
+        conditions.append("COALESCE(g.status, 'active') != 'archived'")
+
+    if statuses:
+        placeholders = ", ".join("?" for _ in statuses)
+        conditions.append(f"COALESCE(e.status, 'draft') IN ({placeholders})")
+        params.extend(statuses)
+
+    if has_publish_date is True:
+        conditions.append("COALESCE(TRIM(e.publish_date), '') != ''")
+    elif has_publish_date is False:
+        conditions.append("COALESCE(TRIM(e.publish_date), '') = ''")
+
+    where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    order_clause = "ORDER BY e.number" if game_id is not None else "ORDER BY g.name COLLATE NOCASE, e.number"
+    limit_clause = ""
+    if limit is not None and int(limit) > 0:
+        limit_clause = "LIMIT ?"
+        params.append(int(limit))
+
+    query = f"""
+        SELECT e.id, e.game_id, COALESCE(g.name, '') AS game_name, COALESCE(g.folder_path, '') AS game_folder,
+               e.number, e.title, e.custom_title, e.custom_desc, COALESCE(e.custom_tags, '') AS custom_tags,
+               e.status, e.folder_path, e.video_path,
+               e.file_size, e.duration, e.publish_date, e.has_desc, e.has_preview,
+               e.sources_deleted, e.sync_uuid,
+               (SELECT COUNT(*) FROM shorts s WHERE s.episode_id = e.id) AS shorts_count,
+               (SELECT COUNT(*) FROM episode_markers m WHERE m.episode_id = e.id) AS markers_count
+        FROM episodes e
+        LEFT JOIN games g ON g.id = e.game_id
+        {where_clause}
+        {order_clause}
+        {limit_clause}
+    """
+
+    keys = (
+        "id", "game_id", "game_name", "game_folder",
+        "number", "title", "custom_title", "custom_desc", "custom_tags",
+        "status", "folder_path", "video_path",
+        "file_size", "duration", "publish_date", "has_desc", "has_preview",
+        "sources_deleted", "sync_uuid", "shorts_count", "markers_count",
+    )
     with get_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute(
-            """
-            SELECT e.id, e.number, e.title, e.custom_title, e.custom_desc,
-                   e.status, e.folder_path, e.video_path,
-                   e.file_size, e.duration, e.publish_date, e.has_desc, e.has_preview,
-                   e.sources_deleted, e.sync_uuid,
-                   (SELECT COUNT(*) FROM shorts s WHERE s.episode_id = e.id) AS shorts_count,
-                   (SELECT COUNT(*) FROM episode_markers m WHERE m.episode_id = e.id) AS markers_count
-            FROM episodes e
-            WHERE e.game_id = ?
-            ORDER BY e.number
-            """,
-            (game_id,),
-        )
-        keys = (
-            "id", "number", "title", "custom_title", "custom_desc",
-            "status", "folder_path", "video_path",
-            "file_size", "duration", "publish_date", "has_desc", "has_preview",
-            "sources_deleted", "sync_uuid", "shorts_count", "markers_count",
-        )
+        cursor.execute(query, params)
         return [dict(zip(keys, row)) for row in cursor.fetchall()]
+
+
+def get_episodes_count(
+    status: str | None = None,
+    statuses: tuple[str, ...] | list[str] | None = None,
+    game_id: int | None = None,
+    only_active_games: bool = True,
+) -> int | dict[str, int]:
+    """
+    Считает количество эпизодов без выгрузки строк.
+    - Если status и statuses не заданы — возвращает словарь {status: count}.
+    - Если передан status или statuses — возвращает int.
+    """
+    conditions: list[str] = []
+    params: list = []
+
+    if game_id is not None:
+        conditions.append("e.game_id = ?")
+        params.append(game_id)
+    elif only_active_games:
+        conditions.append("COALESCE(g.status, 'active') != 'archived'")
+
+    filter_statuses: list[str] = []
+    if status:
+        filter_statuses = [status]
+    elif statuses:
+        filter_statuses = list(statuses)
+
+    if filter_statuses:
+        placeholders = ", ".join("?" for _ in filter_statuses)
+        conditions.append(f"COALESCE(e.status, 'draft') IN ({placeholders})")
+        params.extend(filter_statuses)
+
+    where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        if filter_statuses:
+            cursor.execute(
+                f"""
+                SELECT COUNT(*)
+                FROM episodes e
+                LEFT JOIN games g ON g.id = e.game_id
+                {where_clause}
+                """,
+                params,
+            )
+            return int(cursor.fetchone()[0])
+
+        cursor.execute(
+            f"""
+            SELECT COALESCE(e.status, 'draft') AS st, COUNT(*)
+            FROM episodes e
+            LEFT JOIN games g ON g.id = e.game_id
+            {where_clause}
+            GROUP BY st
+            """,
+            params,
+        )
+        return {row[0]: int(row[1]) for row in cursor.fetchall()}
 
 
 def update_episode_title(episode_id, title):

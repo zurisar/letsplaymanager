@@ -221,6 +221,9 @@ class SafeDBFacade:
     update_episode_publish_date = staticmethod(db.update_episode_publish_date)
     get_shorts = staticmethod(db.get_shorts)
     update_short_field = staticmethod(db.update_short_field)
+    get_episodes_full = staticmethod(db.get_episodes_full)
+    get_episodes_count = staticmethod(db.get_episodes_count)
+    get_games_last_publish_dates = staticmethod(db.get_games_last_publish_dates)
 
 class SafeNetFacade:
     """Контролируемая прослойка сетевых запросов для плагинов (только HTTPS)."""
@@ -266,12 +269,17 @@ class PluginEventBus(QObject):
     game_selected = pyqtSignal(int, str)      # game_id, game_folder
 
 
-class PluginUIHooks:
-    def __init__(self, main_window: QWidget):
+class PluginUIHooks(QObject):
+    toolbar_actions_changed = pyqtSignal()
+
+    def __init__(self, main_window: QWidget, hotkey_manager=None):
+        super().__init__()
         self._mw = main_window
+        self._hotkeys = hotkey_manager
         self.episode_ctx_actions: list[tuple[str, Callable[[int, str], None]]] = []
         self.short_ctx_actions: list[tuple[str, Callable[[int, int], None]]] = []
         self.game_ctx_actions: list[tuple[str, Callable[[int, str], None]]] = []
+        self.toolbar_actions: list[tuple[str, str, Callable[[], None]]] = []
 
     def add_episode_context_action(self, label: str, callback: Callable[[int, str], None]) -> None:
         self.episode_ctx_actions.append((label, callback))
@@ -291,10 +299,58 @@ class PluginUIHooks:
     def remove_game_context_action(self, label: str) -> None:
         self.game_ctx_actions = [item for item in self.game_ctx_actions if item[0] != label]
 
+    def add_toolbar_action(self, action_id: str, label: str, callback: Callable[[], None]) -> None:
+        self.toolbar_actions = [item for item in self.toolbar_actions if item[0] != action_id]
+        self.toolbar_actions.append((action_id, label, callback))
+        self.toolbar_actions_changed.emit()
+
+    def remove_toolbar_action(self, action_id: str) -> None:
+        before = len(self.toolbar_actions)
+        self.toolbar_actions = [item for item in self.toolbar_actions if item[0] != action_id]
+        if len(self.toolbar_actions) != before:
+            self.toolbar_actions_changed.emit()
+
+    def register_shortcut(
+        self,
+        action_id: str,
+        key_seq: str,
+        callback: Callable[[], None],
+        label: str = "",
+        source: str = "Plugin",
+    ) -> bool:
+        if not self._hotkeys:
+            return False
+        return self._hotkeys.register(
+            action_id,
+            key_seq,
+            callback,
+            locked=False,
+            label=label,
+            source=source,
+        )
+
+    def update_shortcut(self, action_id: str, new_key_seq: str, label: str | None = None) -> bool:
+        if not self._hotkeys:
+            return False
+        return self._hotkeys.update(action_id, new_key_seq, label=label)
+
+    def unregister_shortcut(self, action_id: str) -> None:
+        if self._hotkeys:
+            self._hotkeys.unregister(action_id)
+
+    def find_shortcut_conflict(self, key_seq: str, exclude_id: str = "") -> str | None:
+        if not self._hotkeys:
+            return None
+        return self._hotkeys.find_conflict(key_seq, exclude_id=exclude_id)
+
+    def navigate_to_game(self, game_id: int, episode_id: int | None = None) -> None:
+        if hasattr(self._mw, "navigate_to_game"):
+            self._mw.navigate_to_game(game_id, episode_id)
+
     def show_dialog(self, dialog: QDialog) -> int:
         dialog.setParent(self._mw, dialog.windowFlags())
         return dialog.exec()
-    
+
     def open_url(self, url: str) -> bool:
         """Открывает ссылку в системе, разрешены только схемы из ALLOWED_URL_SCHEMES."""
         parsed = urlparse(url.strip())
@@ -375,6 +431,9 @@ class BasePlugin(ABC):
 
     def get_template_vars(self, game_data: dict) -> dict[str, str]:
         return {}
+    
+    def on_app_ready(self) -> None:
+        pass
 
 
 # --- 3. ЗАГРУЗЧИК И МЕНЕДЖЕР ПЛАГИНОВ ---
@@ -611,3 +670,10 @@ class PluginManager:
             except Exception as e:
                 logging.error(f"[PLUGINS] Ошибка get_template_vars в '{plugin.plugin_id}': {e}", exc_info=True)
         return result
+
+    def dispatch_app_ready(self) -> None:
+        for plugin in self._active_plugins():
+            try:
+                plugin.on_app_ready()
+            except Exception as e:
+                logging.error(f"[PLUGINS] Ошибка on_app_ready в '{plugin.plugin_id}': {e}", exc_info=True)

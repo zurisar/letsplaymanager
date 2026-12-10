@@ -1,7 +1,7 @@
 import os
 import json
 import uuid
-from datetime import date
+from datetime import date, datetime
 from core.db.connection import get_connection
 
 
@@ -288,3 +288,44 @@ def get_archived_games() -> list[dict]:
         )
         keys = ("id", "name", "folder_path", "archived_at", "episodes_count", "last_publish_date")
         return [dict(zip(keys, row)) for row in cursor.fetchall()]
+
+def _parse_date_safe(date_str: str) -> date | None:
+    raw = (date_str or "").strip()
+    if not raw:
+        return None
+    for fmt in ("%d.%m.%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(raw, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def get_games_last_publish_dates() -> list[dict]:
+    """Возвращает активные игры с датой релиза их последнего эпизода (ISO YYYY-MM-DD)."""
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT g.id, g.name, e.publish_date
+            FROM games g
+            JOIN episodes e ON e.game_id = g.id
+            WHERE COALESCE(g.status, 'active') != 'archived'
+              AND COALESCE(TRIM(e.publish_date), '') != ''
+            """
+        )
+        rows = cursor.fetchall()
+
+    latest: dict[int, tuple[str, date]] = {}
+    for game_id, game_name, pub_date_str in rows:
+        parsed = _parse_date_safe(pub_date_str)
+        if parsed is None:
+            continue
+        prev = latest.get(game_id)
+        if prev is None or parsed > prev[1]:
+            latest[game_id] = (game_name, parsed)
+
+    return [
+        {"id": gid, "name": name, "last_publish_date": d.isoformat()}
+        for gid, (name, d) in latest.items()
+    ]

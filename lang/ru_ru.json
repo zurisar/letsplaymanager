@@ -590,6 +590,13 @@
     "btn_archive_keep_files": "Оставить файлы и в архив",
     "btn_archive_delete_files": "Удалить файлы и в архив",
     "msg_game_archived": "перемещена в архив.",
-    "msg_confirm_archive_delete_files": "Вы уверены, что хотите безвозвратно удалить папку игры и все файлы на диске?"
+    "msg_confirm_archive_delete_files": "Вы уверены, что хотите безвозвратно удалить папку игры и все файлы на диске?",
+    "title_hotkeys_help": "Горячие клавиши",
+    "lbl_hotkeys_hint": "Системные сочетания LPM фиксированы. Клавиши плагинов можно изменить в их настройках.",
+    "col_hk_action": "Действие",
+    "col_hk_shortcut": "Сочетание",
+    "col_hk_source": "Источник",
+    "hk_close_dialogs": "Закрыть всплывающее или диалоговое окно",
+    "menu_hotkeys": "Горячие клавиши"
         
 }

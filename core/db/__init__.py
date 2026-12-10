@@ -29,6 +29,7 @@ from core.db.games_repo import (
     archive_game,
     restore_game,
     get_archived_games,
+    get_games_last_publish_dates,
 )
 from core.db.episodes_repo import (
     add_episode_if_not_exists,
@@ -57,6 +58,7 @@ from core.db.episodes_repo import (
     get_episode_markers,
     update_episode_marker,
     delete_episode_marker,
+    get_episodes_count,
 )
 from core.db.shorts_repo import (
     get_shorts,

@@ -8,7 +8,7 @@ import math
 import subprocess
 import webbrowser
 
-from PyQt6.QtCore import Qt, QRect
+from PyQt6.QtCore import Qt, QRect, QTimer
 from PyQt6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
                              QPushButton, QTableWidget, QTableWidgetItem,
                              QComboBox, QLabel, QHeaderView, QInputDialog, 
@@ -30,6 +30,7 @@ from core.plugin_manager import (
     SandboxedFS, SafeNetFacade, SafeDBFacade, PluginUIHooks, PluginEventBus,
     AppContext, PluginManager, BuiltinPluginIntegrityError,
 )
+from core.hotkey_manager import HotkeyManager
 from core.transcoder import TranscodeQueueManager
 from core.media_utils import find_episode_video, probe_and_save_video_meta, get_folder_size, format_file_size
 
@@ -47,6 +48,7 @@ from database import (
 # --- ОКНА (ДИАЛОГИ) ---
 from gui.dialogs.settings_dialog import SettingsDialog
 from gui.dialogs.about_dialog import AboutDialog
+from gui.dialogs.hotkeys_dialog import HotkeysDialog
 from gui.dialogs.progress_dialog import ProgressDialog
 from gui.dialogs.calendar_dialog import CalendarDialog
 from gui.dialogs.game_dialog import GameDialog
@@ -97,11 +99,12 @@ class LetsPlayManager(QMainWindow):
             self.config.get("recordings_folder", ""),
         ]
         sandboxed_fs = SandboxedFS(allowed_roots)
+        self.hotkey_manager = HotkeyManager(self)
         self.plugin_ctx = AppContext(
             fs=sandboxed_fs,
             net=SafeNetFacade(sandboxed_fs),
             db=SafeDBFacade(),
-            ui=PluginUIHooks(self),
+            ui=PluginUIHooks(self, self.hotkey_manager),
             events=PluginEventBus(),
             translate=_,
             config=self.config,
@@ -173,6 +176,14 @@ class LetsPlayManager(QMainWindow):
         # Пружина, которая прижмет все элементы панели к левому краю
         top_panel.addStretch() 
 
+        self._plugin_toolbar_buttons: list[QPushButton] = []
+        self.plugin_toolbar_layout = QHBoxLayout()
+        self.plugin_toolbar_layout.setContentsMargins(0, 0, 0, 0)
+        top_panel.addLayout(self.plugin_toolbar_layout)
+
+        self.plugin_ctx.ui.toolbar_actions_changed.connect(self._sync_plugin_toolbar_buttons)
+        self._sync_plugin_toolbar_buttons()
+
         # Добавляем верхнюю панель в главный вертикальный слой
         main_layout.addLayout(top_panel)
 
@@ -222,6 +233,7 @@ class LetsPlayManager(QMainWindow):
         self.update_checker = UpdateCheckerThread()
         self.update_checker.update_available.connect(self.show_update_notification)
         self.update_checker.start()
+        QTimer.singleShot(0, self.plugin_manager.dispatch_app_ready)
 
     def _apply_default_window_geometry(self):
         screen = QApplication.primaryScreen()
@@ -308,7 +320,8 @@ class LetsPlayManager(QMainWindow):
         game_menu = self.menu_bar.addMenu(_("menu_game"))
         
         add_game_act = QAction(_("menu_add_game"), self)
-        add_game_act.triggered.connect(self.add_new_game) # Привязываем к существующему методу
+        add_game_act.triggered.connect(self.add_new_game)
+        self.hotkey_manager.register_action("core.add_game", add_game_act, "Ctrl+Shift+N")
         game_menu.addAction(add_game_act)
         
         edit_game_act = QAction(_("menu_edit_game"), self)
@@ -336,10 +349,12 @@ class LetsPlayManager(QMainWindow):
         
         add_ep_act = QAction(_("menu_add_episode"), self)
         add_ep_act.triggered.connect(self.show_add_episode_dialog)
+        self.hotkey_manager.register_action("core.add_episode", add_ep_act, "Ctrl+N")
         video_menu.addAction(add_ep_act)
 
         plan_ep_act = QAction(_("menu_plan_episode", "Запланировать эпизод"), self)
         plan_ep_act.triggered.connect(self.show_plan_episode_dialog)
+        self.hotkey_manager.register_action("core.plan_episode", plan_ep_act, "Ctrl+P")
         video_menu.addAction(plan_ep_act)
 
         # --- 3. Меню "Шортсы" ---
@@ -347,6 +362,7 @@ class LetsPlayManager(QMainWindow):
         
         shorts_manager_act = QAction(_("menu_shorts_manager"), self)
         shorts_manager_act.triggered.connect(self.open_shorts_manager)
+        self.hotkey_manager.register_action("core.shorts_manager", shorts_manager_act, "Ctrl+Shift+S")
         shorts_menu.addAction(shorts_manager_act)
 
         # --- 4. Меню "Инструменты" ---
@@ -354,10 +370,12 @@ class LetsPlayManager(QMainWindow):
         
         transcoder_act = QAction(_("menu_transcoder"), self)
         transcoder_act.triggered.connect(self.open_transcoder_dialog)
+        self.hotkey_manager.register_action("core.transcoder", transcoder_act, "Ctrl+T")
         tools_menu.addAction(transcoder_act)
-        
+
         schedule_act = QAction(_("menu_publish_calendar"), self)
         schedule_act.triggered.connect(self.open_schedule)
+        self.hotkey_manager.register_action("core.schedule", schedule_act, "Ctrl+K")
         tools_menu.addAction(schedule_act)
 
         tools_menu.addSeparator()
@@ -371,6 +389,7 @@ class LetsPlayManager(QMainWindow):
         
         app_settings_act = QAction(_("menu_app_settings"), self)
         app_settings_act.triggered.connect(self.open_settings)
+        self.hotkey_manager.register_action("core.settings", app_settings_act, "Ctrl+,")
         settings_menu.addAction(app_settings_act)
         
         profile_settings_act = QAction(_("menu_profile_manager"), self)
@@ -389,6 +408,11 @@ class LetsPlayManager(QMainWindow):
         about_act = QAction(_("menu_about"), self)
         about_act.triggered.connect(self.open_about)
         about_menu.addAction(about_act)
+
+        hotkeys_act = QAction(_("menu_hotkeys", "Горячие клавиши"), self)
+        hotkeys_act.triggered.connect(self.open_hotkeys_dialog)
+        self.hotkey_manager.register_action("core.hotkeys_help", hotkeys_act, "F1")
+        about_menu.addAction(hotkeys_act)
         
         about_menu.addSeparator()
 
@@ -553,6 +577,10 @@ class LetsPlayManager(QMainWindow):
     
     def open_about(self):
         dialog = AboutDialog(self)
+        dialog.exec()
+
+    def open_hotkeys_dialog(self):
+        dialog = HotkeysDialog(self, self.hotkey_manager)
         dialog.exec()
 
     def show_update_notification(self, latest_version, url):
@@ -1210,6 +1238,34 @@ class LetsPlayManager(QMainWindow):
             dlg = PluginsDialog(self, self.config, self.plugin_manager)
             dlg.exec()
             self.update_table()
+
+    def _sync_plugin_toolbar_buttons(self) -> None:
+        for btn in self._plugin_toolbar_buttons:
+            self.plugin_toolbar_layout.removeWidget(btn)
+            btn.deleteLater()
+        self._plugin_toolbar_buttons.clear()
+
+        for _action_id, label, callback in self.plugin_ctx.ui.toolbar_actions:
+            btn = QPushButton(label)
+            btn.clicked.connect(lambda checked=False, cb=callback: cb())
+            self.plugin_toolbar_layout.addWidget(btn)
+            self._plugin_toolbar_buttons.append(btn)
+
+    def navigate_to_game(self, game_id: int, episode_id: int | None = None) -> None:
+        """Переключает текущую игру в списке и при необходимости выделяет нужный эпизод."""
+        for i in range(self.game_selector.count()):
+            data = self.game_selector.itemData(i)
+            if isinstance(data, dict) and data.get("id") == game_id:
+                if self.game_selector.currentIndex() == i:
+                    if episode_id is not None:
+                        self.episodes_panel.select_episode(episode_id)
+                else:
+                    self.episodes_panel.set_pending_select_episode(episode_id)
+                    self.game_selector.setCurrentIndex(i)
+                self.episodes_panel.table.setFocus()
+                self.raise_()
+                self.activateWindow()
+                return
 
     def open_metadata_dialog(self, ep_id, ep_number):
         current_index = self.game_selector.currentIndex()

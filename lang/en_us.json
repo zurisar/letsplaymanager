@@ -586,5 +586,12 @@
     "btn_archive_keep_files": "Keep files & archive",
     "btn_archive_delete_files": "Delete files & archive",
     "msg_game_archived": "has been moved to archive.",
-    "msg_confirm_archive_delete_files": "Are you sure you want to permanently delete the game folder and all files on disk?"
+    "msg_confirm_archive_delete_files": "Are you sure you want to permanently delete the game folder and all files on disk?",
+    "title_hotkeys_help": "Keyboard Shortcuts",
+    "lbl_hotkeys_hint": "Core LPM shortcuts are fixed. Plugin shortcuts can be customized in plugin settings.",
+    "col_hk_action": "Action",
+    "col_hk_shortcut": "Shortcut",
+    "col_hk_source": "Source",
+    "hk_close_dialogs": "Close popup or dialog window",
+    "menu_hotkeys": "Keyboard Shortcuts"
     }

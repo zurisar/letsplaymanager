@@ -57,6 +57,7 @@ class EpisodesTableWidget(QWidget):
         self._plugin_actions = []
         self._col_keys: list[str] = []
         self._applied_col_keys: list[str] = []
+        self._pending_select_ep_id: int | None = None
         self._setup_ui()
 
     def _setup_ui(self):
@@ -428,7 +429,11 @@ class EpisodesTableWidget(QWidget):
 
                 self.table.setCellWidget(row_idx, 8 + col_offset, cell_widget)
 
-        if episodes:
+        if self._pending_select_ep_id is not None:
+            target_id = self._pending_select_ep_id
+            self._pending_select_ep_id = None
+            QTimer.singleShot(0, lambda eid=target_id: self.select_episode(eid))
+        elif episodes:
             QTimer.singleShot(0, self.table.scrollToBottom)
 
     def _get_row_meta(self, row: int) -> dict | None:
@@ -534,3 +539,18 @@ class EpisodesTableWidget(QWidget):
         if row < 0:
             return None
         return self._get_row_meta(row)
+
+    def set_pending_select_episode(self, ep_id: int | None) -> None:
+        self._pending_select_ep_id = ep_id
+
+    def select_episode(self, ep_id: int) -> bool:
+        """Выделяет строку нужного эпизода и прокручивает таблицу к ней."""
+        for row in range(self.table.rowCount()):
+            meta = self._get_row_meta(row)
+            if meta and meta.get("id") == ep_id:
+                self.table.selectRow(row)
+                item = self.table.item(row, 0)
+                if item:
+                    self.table.scrollToItem(item, QTableWidget.ScrollHint.PositionAtCenter)
+                return True
+        return False
