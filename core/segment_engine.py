@@ -218,91 +218,19 @@ def parse_timestamps_text(
         )
     return segments
 
-
-def _parse_obs_entry(
-    entry: dict,
-    default_duration: float,
-    media_duration: float | None,
-) -> Segment | None:
-    raw_start = (
-        entry.get("start_sec")
-        if entry.get("start_sec") is not None
-        else entry.get("start", entry.get("time", entry.get("timestamp")))
-    )
-    if raw_start is None:
-        return None
-    try:
-        start = parse_timestamp(raw_start)
-    except ValueError:
-        return None
-
-    raw_end = entry.get("end_sec", entry.get("end"))
-    raw_dur = entry.get("duration")
-    if raw_end is not None:
-        end = parse_timestamp(raw_end)
-    elif raw_dur is not None:
-        end = start + parse_timestamp(raw_dur)
-    else:
-        end = start + max(MIN_SEGMENT_DURATION, default_duration)
-
-    if media_duration and media_duration > 0:
-        end = min(end, media_duration)
-
-    return Segment(
-        start=start,
-        end=end,
-        label=str(entry.get("label") or entry.get("title") or entry.get("name") or "").strip(),
-        marker_type=str(entry.get("marker_type") or entry.get("type") or "short"),
-        screenshot_path=str(entry.get("screenshot_path") or entry.get("screenshot") or ""),
-        source="obs",
-    )
-
-
 def load_obs_markers_json(
     path: str,
     default_duration: float = 60.0,
     media_duration: float | None = None,
 ) -> list[Segment]:
-    """Читает маркеры из JSON-массива, JSON-объекта ({markers: [...]}) или JSONL (построчный JSON).
+    """Проброс в core.integrations.obs_markers для обратной совместимости."""
+    from core.integrations.obs_markers import parse_obs_markers_to_segments
 
-    Поддержка JSONL заложена специально под будущий OBS-плагин (дописывание строки по хоткею).
-    """
-    with open(path, "r", encoding="utf-8") as f:
-        raw = f.read().strip()
-    if not raw:
-        return []
-
-    entries: list[dict] = []
-    try:
-        parsed = json.loads(raw)
-        if isinstance(parsed, list):
-            entries = [e for e in parsed if isinstance(e, dict)]
-        elif isinstance(parsed, dict):
-            nested = parsed.get("markers") or parsed.get("events") or parsed.get("timestamps")
-            if isinstance(nested, list):
-                entries = [e for e in nested if isinstance(e, dict)]
-            else:
-                entries = [parsed]
-    except json.JSONDecodeError:
-        # Фолбэк на JSONL (одна JSON-запись на строку)
-        for line in raw.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-                if isinstance(obj, dict):
-                    entries.append(obj)
-            except json.JSONDecodeError:
-                continue
-
-    segments: list[Segment] = []
-    for entry in entries:
-        seg = _parse_obs_entry(entry, default_duration, media_duration)
-        if seg is not None:
-            segments.append(seg)
-    return segments
-
+    return parse_obs_markers_to_segments(
+        path,
+        default_duration=default_duration,
+        media_duration=media_duration,
+    )
 
 def load_segments_from_file(
     path: str,

@@ -127,6 +127,10 @@ def ensure_schema_migrations(conn) -> None:
         )
         """
     )
+    
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_episode_markers_episode_id ON episode_markers(episode_id)"
+    )
 
     # 4. Бэкфилл sync_uuid и статусов
     _backfill_sync_uuids(cursor, "games")

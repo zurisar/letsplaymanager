@@ -59,6 +59,9 @@ from core.db.episodes_repo import (
     update_episode_marker,
     delete_episode_marker,
     get_episodes_count,
+    get_episode_paths,
+    has_episode_markers,
+    replace_episode_markers,
 )
 from core.db.shorts_repo import (
     get_shorts,

@@ -36,6 +36,12 @@ from core.transcoder import (
     get_sorted_profiles,
     pick_default_profile_key,
 )
+from core.integrations.obs_markers import (
+    import_markers_from_json_file,
+    markers_to_segments,
+    resolve_episode_markers,
+    save_segments_to_db,
+)
 from gui.dialogs.shorts_cutter_dialog import SegmentSplitWidget
 from gui.dialogs.transcode_preset_dialog import TranscodePresetDialog
 
@@ -100,6 +106,7 @@ class TranscoderDialog(QDialog):
         self._cut_rows: list[_RangeRowWidget] = []
         self._chapter_rows: list[_RangeRowWidget] = []
         self._batch_files: list[str] = []
+        self._episode_id: int | None = None
 
         self.setWindowTitle(_("title_transcoder_queue"))
         self.resize(980, 720)
@@ -228,10 +235,18 @@ class TranscoderDialog(QDialog):
         if dlg.changed:
             self._reload_all_profile_combos()
 
-    def load_source_file(self, filepath: str, tab_index: int = 0) -> None:
+    def load_source_file(
+        self,
+        filepath: str,
+        tab_index: int = 0,
+        episode_id: int | None = None,
+    ) -> None:
         """Подставляет выбранный файл эпизода во вкладки транскодера."""
         if not filepath or not os.path.exists(filepath):
             return
+
+        self._episode_id = episode_id
+        self._update_db_marker_buttons()
 
         # Вкладка 0: Транскодирование
         self._set_tc_files([filepath])
@@ -251,6 +266,8 @@ class TranscoderDialog(QDialog):
 
         # Вкладка 4: Нарезка
         self.split_widget.set_source_file(filepath)
+        if hasattr(self.split_widget, "set_episode_id"):
+            self.split_widget.set_episode_id(episode_id)
 
         # Вкладка 5: Субтитры
         self.subs_video_edit.setText(filepath)
@@ -553,7 +570,13 @@ class TranscoderDialog(QDialog):
         pc_ctrl.addWidget(QLabel(_("lbl_fragments_to_remove")))
         btn_add_cut = QPushButton(f"➕ {_('btn_add_fragment')}")
         btn_add_cut.clicked.connect(lambda: self._add_range_row(self._cut_rows, self.cut_rows_layout, False))
+        btn_imp_cut = QPushButton(f"📥 {_('btn_import_timestamps')}")
+        btn_imp_cut.clicked.connect(self._import_cut_markers)
+        self.btn_save_cut_db = QPushButton(f"💾 {_('btn_save_markers_db')}")
+        self.btn_save_cut_db.clicked.connect(lambda: self._save_cut_markers_to_db(silent=False))
         pc_ctrl.addWidget(btn_add_cut)
+        pc_ctrl.addWidget(btn_imp_cut)
+        pc_ctrl.addWidget(self.btn_save_cut_db)
         pc_ctrl.addStretch()
         pc_lay.addLayout(pc_ctrl)
 
@@ -575,8 +598,11 @@ class TranscoderDialog(QDialog):
         btn_add_ch.clicked.connect(lambda: self._add_range_row(self._chapter_rows, self.ch_rows_layout, True))
         btn_imp_ch = QPushButton(f"📥 {_('btn_import_timestamps')}")
         btn_imp_ch.clicked.connect(self._import_chapters_file)
+        self.btn_save_ch_db = QPushButton(f"💾 {_('btn_save_markers_db')}")
+        self.btn_save_ch_db.clicked.connect(lambda: self._save_chapters_to_db(silent=False))
         pch_ctrl.addWidget(btn_add_ch)
         pch_ctrl.addWidget(btn_imp_ch)
+        pch_ctrl.addWidget(self.btn_save_ch_db)
         pch_ctrl.addStretch()
         pch_lay.addLayout(pch_ctrl)
 
@@ -602,6 +628,7 @@ class TranscoderDialog(QDialog):
         self._add_range_row(self._cut_rows, self.cut_rows_layout, False)
         self._add_range_row(self._chapter_rows, self.ch_rows_layout, True)
         self._on_trim_mode_changed()
+        self._update_db_marker_buttons()
         return w
 
     def _add_range_row(
@@ -633,6 +660,8 @@ class TranscoderDialog(QDialog):
         )
         if not path:
             return
+        self._episode_id = None
+        self._update_db_marker_buttons()
         self.trim_file_edit.setText(path)
         self._trim_media_info = None
         self.trim_dur_lbl.setText("...")
@@ -659,24 +688,86 @@ class TranscoderDialog(QDialog):
         else:
             self.trim_stack.setCurrentIndex(2)
 
-    def _import_chapters_file(self) -> None:
+    def _update_db_marker_buttons(self) -> None:
+        has_ep = self._episode_id is not None
+        tip = "" if has_ep else _("tooltip_save_markers_db_disabled")
+        for btn in (getattr(self, "btn_save_cut_db", None), getattr(self, "btn_save_ch_db", None)):
+            if btn is not None:
+                btn.setEnabled(has_ep)
+                btn.setToolTip(tip)
+
+    def _resolve_or_pick_segments(self, default_duration: float = 60.0) -> list[Segment]:
+        """Единый импорт маркеров: БД -> файл в папке эпизода -> диалог выбора файла."""
+        src = self.trim_file_edit.text().strip()
+        ep_folder = os.path.dirname(src) if src else ""
+        dur = self._trim_media_info.duration if self._trim_media_info else None
+
+        if self._episode_id is not None:
+            resolved = resolve_episode_markers(
+                self._episode_id,
+                episode_folder=ep_folder,
+                video_path=src,
+                auto_import_to_db=True,
+            )
+            if resolved.markers:
+                return markers_to_segments(
+                    resolved.markers,
+                    default_duration=default_duration,
+                    media_duration=dur,
+                )
+
         path, _flt = QFileDialog.getOpenFileName(
             self,
             _("dlg_import_timestamps"),
-            os.path.dirname(self.trim_file_edit.text().strip()) or self._default_dir(),
-            "Timestamps (*.json *.jsonl *.txt);;All Files (*.*)",
+            ep_folder or self._default_dir(),
+            "Timestamps (*.markers.json *.json *.jsonl *.txt);;All Files (*.*)",
         )
         if not path:
-            return
-        dur = self._trim_media_info.duration if self._trim_media_info else None
+            return []
+
+        ext = os.path.splitext(path)[1].lower()
         try:
-            segs = load_segments_from_file(path, default_duration=60.0, media_duration=dur)
+            if ext in (".json", ".jsonl") and self._episode_id is not None:
+                import_markers_from_json_file(
+                    episode_id=self._episode_id,
+                    json_path=path,
+                    episode_folder=ep_folder,
+                    copy_to_episode=True,
+                    copy_screenshots=False,
+                )
+                resolved = resolve_episode_markers(
+                    self._episode_id,
+                    episode_folder=ep_folder,
+                    video_path=src,
+                    auto_import_to_db=False,
+                )
+                return markers_to_segments(
+                    resolved.markers,
+                    default_duration=default_duration,
+                    media_duration=dur,
+                )
+            return load_segments_from_file(path, default_duration=default_duration, media_duration=dur)
         except OSError as e:
             QMessageBox.warning(self, _("msg_title_error"), str(e))
-            return
+            return []
+
+    def _import_cut_markers(self) -> None:
+        segs = self._resolve_or_pick_segments(default_duration=15.0)
         if not segs:
-            QMessageBox.information(self, _("msg_title_info"), _("msg_no_timestamps_found"))
             return
+        segs.sort(key=lambda s: s.start)
+        for row in self._cut_rows:
+            self.cut_rows_layout.removeWidget(row)
+            row.deleteLater()
+        self._cut_rows.clear()
+        for seg in segs:
+            self._add_range_row(self._cut_rows, self.cut_rows_layout, False, segment=seg)
+
+    def _import_chapters_file(self) -> None:
+        segs = self._resolve_or_pick_segments(default_duration=60.0)
+        if not segs:
+            return
+        dur = self._trim_media_info.duration if self._trim_media_info else None
         segs.sort(key=lambda s: s.start)
         for i in range(len(segs) - 1):
             if segs[i + 1].start > segs[i].start:
@@ -690,6 +781,42 @@ class TranscoderDialog(QDialog):
         self._chapter_rows.clear()
         for seg in segs:
             self._add_range_row(self._chapter_rows, self.ch_rows_layout, True, segment=seg)
+
+    def _save_cut_markers_to_db(self, silent: bool = False) -> None:
+        if self._episode_id is None:
+            return
+        segs = [r.to_segment() for r in self._cut_rows]
+        for s in segs:
+            s.marker_type = "cut"
+            s.source = "manual"
+        valid = [s for s in segs if s.is_valid]
+        if not valid:
+            return
+        count = save_segments_to_db(self._episode_id, valid)
+        if not silent:
+            QMessageBox.information(
+                self,
+                _("markers_mgr_title"),
+                _("msg_markers_saved_db").format(count=count),
+            )
+
+    def _save_chapters_to_db(self, silent: bool = False) -> None:
+        if self._episode_id is None:
+            return
+        segs = [r.to_segment() for r in self._chapter_rows]
+        for s in segs:
+            s.marker_type = "chapter"
+            s.source = "manual"
+        valid = [s for s in segs if s.is_valid]
+        if not valid:
+            return
+        count = save_segments_to_db(self._episode_id, valid)
+        if not silent:
+            QMessageBox.information(
+                self,
+                _("markers_mgr_title"),
+                _("msg_markers_saved_db").format(count=count),
+            )
 
     def _trim_enqueue(self) -> None:
         src = self.trim_file_edit.text().strip()
@@ -735,6 +862,9 @@ class TranscoderDialog(QDialog):
             if not keep:
                 QMessageBox.warning(self, _("msg_title_error"), _("err_nothing_left_after_cut"))
                 return
+            if self._episode_id is not None:
+                self._save_cut_markers_to_db(silent=True)
+
             out_ext = get_profile_output_ext(encode_prof, src)
             out_path = os.path.join(directory, f"{base_name} (cut){out_ext}")
             built = build_cut_concat_command(
@@ -749,6 +879,9 @@ class TranscoderDialog(QDialog):
             if errors:
                 QMessageBox.warning(self, _("msg_title_error"), "\n".join(errors))
                 return
+            if self._episode_id is not None:
+                self._save_chapters_to_db(silent=True)
+
             out_path = os.path.join(directory, f"{base_name} (chapters){src_ext or '.mp4'}")
             built = build_chapters_command(src, out_path, chapters, duration=dur)
             eff_prof = "remux"

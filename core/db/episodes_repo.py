@@ -543,3 +543,63 @@ def delete_episode_marker(marker_id: int) -> None:
     with get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute("DELETE FROM episode_markers WHERE id = ?", (marker_id,))
+
+def get_episode_paths(episode_id: int) -> tuple[str, str]:
+    """Возвращает (folder_path, video_path) эпизода."""
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT COALESCE(folder_path, ''), COALESCE(video_path, '') FROM episodes WHERE id = ?",
+            (episode_id,),
+        )
+        row = cursor.fetchone()
+        return (row[0], row[1]) if row else ("", "")
+
+
+def has_episode_markers(episode_id: int) -> bool:
+    """Быстрая проверка наличия маркеров в БД без выборки строк и обращений к ФС."""
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT 1 FROM episode_markers WHERE episode_id = ? LIMIT 1",
+            (episode_id,),
+        )
+        return cursor.fetchone() is not None
+
+
+def replace_episode_markers(episode_id: int, markers: list[dict]) -> int:
+    """Атомарно перезаписывает маркеры эпизода в БД. Возвращает число сохранённых записей."""
+    rows = []
+    for item in markers:
+        raw_start = item.get("start_sec")
+        if raw_start is None:
+            continue
+        raw_end = item.get("end_sec")
+        rows.append(
+            (
+                episode_id,
+                float(raw_start),
+                float(raw_end) if raw_end is not None else None,
+                str(item.get("marker_type") or "chapter"),
+                str(item.get("label") or ""),
+                str(item.get("screenshot_path") or ""),
+                str(item.get("source") or "manual"),
+                str(item.get("sync_uuid") or uuid.uuid4()),
+            )
+        )
+
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM episode_markers WHERE episode_id = ?", (episode_id,))
+        if rows:
+            cursor.executemany(
+                """
+                INSERT INTO episode_markers (
+                    episode_id, start_sec, end_sec, marker_type,
+                    label, screenshot_path, source, sync_uuid
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+    return len(rows)

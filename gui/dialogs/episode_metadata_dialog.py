@@ -1,16 +1,39 @@
 import os
-from PyQt6.QtWidgets import (QDialog, QHBoxLayout, QVBoxLayout, QFormLayout, 
-                             QLineEdit, QTextEdit, QTextBrowser, QPushButton, 
-                             QLabel, QWidget, QApplication, QComboBox)
+from PyQt6.QtWidgets import (
+    QDialog, QHBoxLayout, QVBoxLayout, QFormLayout,
+    QLineEdit, QTextEdit, QTextBrowser, QPushButton,
+    QLabel, QWidget, QApplication, QComboBox,
+    QFileDialog, QMessageBox,
+)
 from PyQt6.QtCore import Qt
 from core.config import _
 from core.templates import TemplateManager
+from core.integrations.obs_markers import (
+    format_markers_for_timecodes,
+    import_markers_from_json_file,
+    parse_obs_markers_file,
+    resolve_episode_markers,
+)
+from gui.dialogs.markers_manager_dialog import MarkersManagerDialog
 
 class EpisodeMetadataDialog(QDialog):
-    def __init__(self, parent, game_name, ep_number, game_data=None, profile_data=None, episode_data=None, hostings=None):
+    def __init__(
+        self,
+        parent,
+        game_name,
+        ep_number,
+        game_data=None,
+        profile_data=None,
+        episode_data=None,
+        hostings=None,
+        episode_id=None,
+        episode_folder="",
+    ):
         super().__init__(parent)
         self.game_name = game_name
         self.ep_number = ep_number
+        self.episode_id = episode_id
+        self.episode_folder = episode_folder or ""
         
         # Реальные данные
         self.game_data = game_data or {}
@@ -53,11 +76,33 @@ class EpisodeMetadataDialog(QDialog):
         self.desc_input.textChanged.connect(self.update_preview)
         form_layout.addRow(_("lbl_episode_desc"), self.desc_input)
         
-        # 3. Таймкоды
+        # 3. Таймкоды + кнопки работы с маркерами
+        timecodes_box = QWidget()
+        timecodes_layout = QVBoxLayout(timecodes_box)
+        timecodes_layout.setContentsMargins(0, 0, 0, 0)
+        timecodes_layout.setSpacing(6)
+
         self.timecodes_input = QTextEdit()
         self.timecodes_input.setPlaceholderText(_("placeholder_timecodes"))
         self.timecodes_input.textChanged.connect(self.update_preview)
-        form_layout.addRow(_("lbl_timecodes"), self.timecodes_input)
+        timecodes_layout.addWidget(self.timecodes_input)
+
+        markers_btn_row = QHBoxLayout()
+        markers_btn_row.setContentsMargins(0, 0, 0, 0)
+
+        self.btn_import_markers = QPushButton(_("btn_import_markers_timecodes"))
+        self.btn_import_markers.clicked.connect(self.import_markers_to_timecodes)
+        markers_btn_row.addWidget(self.btn_import_markers)
+
+        self.btn_edit_markers = QPushButton(_("markers_mgr_title"))
+        self.btn_edit_markers.setEnabled(self.episode_id is not None)
+        self.btn_edit_markers.clicked.connect(self.open_markers_manager)
+        markers_btn_row.addWidget(self.btn_edit_markers)
+
+        markers_btn_row.addStretch()
+        timecodes_layout.addLayout(markers_btn_row)
+
+        form_layout.addRow(_("lbl_timecodes"), timecodes_box)
         
         # 4. Хештеги серии
         self.tags_input = QLineEdit()
@@ -262,3 +307,87 @@ class EpisodeMetadataDialog(QDialog):
             full_title = f"{self.game_name} | Прохождение ({_('lbl_episode')} {self.ep_number})"
             
         QApplication.clipboard().setText(full_title)
+
+    def import_markers_to_timecodes(self):
+        """Импортирует маркеры (БД -> файл эпизода -> диалог) в поле таймкодов."""
+        markers = []
+
+        if self.episode_id is not None:
+            resolved = resolve_episode_markers(
+                self.episode_id,
+                episode_folder=self.episode_folder,
+                auto_import_to_db=True,
+            )
+            markers = resolved.markers
+
+        if not markers:
+            start_dir = self.episode_folder if os.path.isdir(self.episode_folder) else ""
+            file_path, _filter = QFileDialog.getOpenFileName(
+                self,
+                _("markers_import_dialog_title"),
+                start_dir,
+                _("markers_import_filter"),
+            )
+            if not file_path:
+                return
+
+            try:
+                if self.episode_id is not None:
+                    import_markers_from_json_file(
+                        episode_id=self.episode_id,
+                        json_path=file_path,
+                        episode_folder=self.episode_folder,
+                        copy_to_episode=True,
+                        copy_screenshots=False,
+                    )
+                    resolved = resolve_episode_markers(
+                        self.episode_id,
+                        episode_folder=self.episode_folder,
+                        auto_import_to_db=False,
+                    )
+                    markers = resolved.markers
+                else:
+                    markers = parse_obs_markers_file(file_path, keep_screenshots=False)
+            except Exception as exc:
+                QMessageBox.critical(
+                    self,
+                    _("msg_title_error"),
+                    _("markers_import_error").format(error=str(exc)),
+                )
+                return
+
+        if not markers:
+            QMessageBox.information(
+                self,
+                _("markers_import_dialog_title"),
+                _("msg_no_markers_found"),
+            )
+            return
+
+        formatted = format_markers_for_timecodes(markers, include_labels=False)
+        existing = self.timecodes_input.toPlainText().strip()
+        if existing:
+            ans = QMessageBox.question(
+                self,
+                _("markers_import_dialog_title"),
+                _("msg_replace_existing_timecodes"),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if ans == QMessageBox.StandardButton.Yes:
+                self.timecodes_input.setPlainText(formatted)
+            else:
+                self.timecodes_input.setPlainText(f"{existing}\n{formatted}")
+        else:
+            self.timecodes_input.setPlainText(formatted)
+
+    def open_markers_manager(self):
+        """Открывает окно редактирования маркеров эпизода."""
+        if self.episode_id is None:
+            return
+        dlg = MarkersManagerDialog(
+            episode_id=self.episode_id,
+            episode_folder=self.episode_folder,
+            parent=self,
+        )
+        dlg.exec()

@@ -18,7 +18,7 @@ from PyQt6.QtGui import (QColor, QAction, QIcon)
 
 # --- НАШИ МОДУЛИ ---
 from core.config import (
-    _, load_config, save_config, load_language, APP_VERSION, BASE_DIR,
+    _, load_config, save_config, load_language, APP_VERSION, BASE_DIR, APP_DIR,
     DEV_MODE, get_color, open_path, set_content_mode,
 )
 from core.ffmpeg_worker import FFmpegWorker, FileMoveWorker, get_tool_path
@@ -33,6 +33,7 @@ from core.plugin_manager import (
 from core.hotkey_manager import HotkeyManager
 from core.transcoder import TranscodeQueueManager
 from core.media_utils import find_episode_video, probe_and_save_video_meta, get_folder_size, format_file_size
+from core.integrations.obs_markers import import_obs_artifacts_to_episode
 
 from database import (
     add_game, get_games, add_episode_if_not_exists, add_planned_episode,
@@ -64,6 +65,7 @@ from gui.dialogs.plugins_dialog import PluginsDialog
 from gui.dialogs.transcoder_dialog import TranscoderDialog
 from gui.dialogs.extras_dialog import ExtrasManagerDialog
 from gui.dialogs.archive_dialog import ArchiveDialog
+from gui.dialogs.markers_manager_dialog import MarkersManagerDialog
 
 # --- ВИДЖЕТЫ ---
 from gui.widgets.episodes_table import EpisodesTableWidget
@@ -112,7 +114,7 @@ class LetsPlayManager(QMainWindow):
         self.plugin_manager = PluginManager(
             self.plugin_ctx,
             user_data_dir=APP_DATA_DIR,
-            builtin_source_dir=os.path.join(BASE_DIR, "plugins"),
+            builtin_source_dir=os.path.join(APP_DIR, "plugins"),
             active_mode=active_mode,
             dev_mode=DEV_MODE,
         )
@@ -202,6 +204,7 @@ class LetsPlayManager(QMainWindow):
         self.episodes_panel.edit_title_requested.connect(self.on_edit_episode_title)
         self.episodes_panel.edit_date_requested.connect(self.on_edit_publish_date)
         self.episodes_panel.open_metadata_requested.connect(self.open_metadata_dialog)
+        self.episodes_panel.update_markers_requested.connect(self.open_markers_manager)
         self.episodes_panel.open_notes_requested.connect(self.open_notepad)
         self.episodes_panel.open_preview_requested.connect(self.open_gimp)
         self.episodes_panel.open_shorts_requested.connect(self.open_shorts_manager)
@@ -356,6 +359,13 @@ class LetsPlayManager(QMainWindow):
         plan_ep_act.triggered.connect(self.show_plan_episode_dialog)
         self.hotkey_manager.register_action("core.plan_episode", plan_ep_act, "Ctrl+P")
         video_menu.addAction(plan_ep_act)
+
+        video_menu.addSeparator()
+
+        update_markers_act = QAction(_("markers_mgr_title"), self)
+        update_markers_act.triggered.connect(lambda: self.open_markers_manager())
+        self.hotkey_manager.register_action("core.update_markers", update_markers_act, "Ctrl+M")
+        video_menu.addAction(update_markers_act)
 
         # --- 3. Меню "Шортсы" ---
         shorts_menu = self.menu_bar.addMenu(_("menu_shorts"))
@@ -596,7 +606,13 @@ class LetsPlayManager(QMainWindow):
         if reply == QMessageBox.StandardButton.Yes:
             webbrowser.open(url)
 
-    def open_transcoder_dialog(self, _checked: bool = False, source_file: str = ""):
+    def open_transcoder_dialog(
+        self,
+        _checked: bool = False,
+        source_file: str = "",
+        tab_index: int = 0,
+        episode_id: int | None = None,
+    ):
         """Открывает немодальное окно транскодера."""
         qm = self.get_transcode_queue()
         if not hasattr(self, "_transcoder_dialog") or self._transcoder_dialog is None:
@@ -605,7 +621,11 @@ class LetsPlayManager(QMainWindow):
             self._transcoder_dialog._reload_all_profile_combos()
 
         if isinstance(source_file, str) and source_file:
-            self._transcoder_dialog.load_source_file(source_file, tab_index=0)
+            self._transcoder_dialog.load_source_file(
+                source_file,
+                tab_index=tab_index,
+                episode_id=episode_id,
+            )
 
         self._transcoder_dialog.show()
         self._transcoder_dialog.raise_()
@@ -617,13 +637,16 @@ class LetsPlayManager(QMainWindow):
         if not video_file:
             QMessageBox.warning(self, _("msg_title_error"), _("msg_source_video_not_found"))
             return
-        self.open_transcoder_dialog(source_file=video_file)
+        meta = self.episodes_panel.get_selected_episode_meta()
+        ep_id = meta["id"] if meta and meta.get("folder") == ep_folder else None
+        self.open_transcoder_dialog(source_file=video_file, episode_id=ep_id)
 
     def open_transcoder_for_selected_episode(self):
         """Кнопка «Сжать эпизод»: подставляет видео выделенного эпизода, либо открывает пустой транскодер."""
         meta = self.episodes_panel.get_selected_episode_meta()
         video_file = find_episode_video(meta["folder"]) if meta else ""
-        self.open_transcoder_dialog(source_file=video_file or "")
+        ep_id = meta["id"] if meta and video_file else None
+        self.open_transcoder_dialog(source_file=video_file or "", episode_id=ep_id)
     
     def open_shorts_cutter(self, ep_folder):
         if not os.path.exists(ep_folder):
@@ -934,15 +957,46 @@ class LetsPlayManager(QMainWindow):
             self.worker.finished.connect(self.on_ffmpeg_finished)
             
             self.worker.start()
+            self._pending_obs_import = (
+                {
+                    "game_id": game_data["id"],
+                    "ep_number": ep_number,
+                    "source_video": input_file,
+                    "ep_folder": ep_folder,
+                    "copy_screenshots": dialog.should_copy_screenshots(),
+                }
+                if dialog.has_obs_markers()
+                else None
+            )
             self.progress_dialog.exec()
 
     def on_ffmpeg_finished(self, success, message):
         # Закрываем окно с логами, когда воркер закончил
         self.progress_dialog.accept() 
         
+        pending_obs = getattr(self, "_pending_obs_import", None)
+        self._pending_obs_import = None
+
         if success:
+            self.update_table()
+            if pending_obs:
+                ep_id = next(
+                    (
+                        ep[0]
+                        for ep in get_episodes(pending_obs["game_id"])
+                        if ep[1] == pending_obs["ep_number"]
+                    ),
+                    None,
+                )
+                if ep_id is not None:
+                    import_obs_artifacts_to_episode(
+                        episode_id=ep_id,
+                        source_video_path=pending_obs["source_video"],
+                        episode_folder=pending_obs["ep_folder"],
+                        copy_screenshots=pending_obs["copy_screenshots"],
+                    )
+                    self.update_table()
             QMessageBox.information(self, _("msg_title_success"), _("msg_video_added_and_remuxed"))
-            self.update_table() 
         else:
             QMessageBox.critical(self, _("msg_title_conversion_error"), f"{_('msg_error_occurred')}:\n{message}")
 
@@ -1286,7 +1340,8 @@ class LetsPlayManager(QMainWindow):
 
         dialog = EpisodeMetadataDialog(
             self, 
-            game_name=game_name, 
+            game_name=game_name,
+            episode_id=ep_id,
             ep_number=ep_number,
             game_data=game_data,
             profile_data=profile_data,
@@ -1304,6 +1359,24 @@ class LetsPlayManager(QMainWindow):
                 data["custom_tags"]
             )
             # Перерисовываем таблицу, чтобы цвет ячейки мгновенно поменялся на зеленый
+            self.update_table()
+    
+    def open_markers_manager(self, ep_id: int | None = None):
+        if isinstance(ep_id, bool) or ep_id is None:
+            meta = self.episodes_panel.get_selected_episode_meta()
+            if not meta:
+                QMessageBox.information(
+                    self,
+                    _("markers_mgr_title"),
+                    _("msg_select_episode_first"),
+                )
+                return
+            ep_id = meta["id"]
+
+        dlg = MarkersManagerDialog(episode_id=ep_id, parent=self)
+        dlg.exec()
+        if dlg.markers_changed:
+            self.episodes_panel.set_pending_select_episode(ep_id)
             self.update_table()
     
     def copy_desc_to_clipboard(self, ep_id, hosting_key, game_name, ep_number, game_data):

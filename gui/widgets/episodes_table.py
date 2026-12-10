@@ -49,6 +49,7 @@ class EpisodesTableWidget(QWidget):
     edit_upload_url_requested = pyqtSignal(int, int, str)  # ep_id, hosting_id, hosting_name
     plugin_action_triggered = pyqtSignal(object, int, str) # callback, ep_id, ep_folder
     transcode_episode_requested = pyqtSignal(str)          # ep_folder
+    update_markers_requested = pyqtSignal(int)             # ep_id
 
     def __init__(self, config, parent=None):
         super().__init__(parent)
@@ -498,6 +499,8 @@ class EpisodesTableWidget(QWidget):
         transcode_action = menu.addAction(f"🎞️ {_('menu_open_in_transcoder')}")
         transcode_action.setEnabled(has_video)
 
+        markers_action = menu.addAction(f"🏷️ {_('markers_mgr_title')}")
+
         plugin_actions = {}
         if self._plugin_actions:
             menu.addSeparator()
@@ -529,6 +532,8 @@ class EpisodesTableWidget(QWidget):
             self.cut_shorts_requested.emit(ep_folder)
         elif action == transcode_action:
             self.transcode_episode_requested.emit(ep_folder)
+        elif action == markers_action:
+            self.update_markers_requested.emit(ep_id)
         elif action in plugin_actions:
             self.plugin_action_triggered.emit(plugin_actions[action], ep_id, ep_folder)
         elif action == delete_action:

@@ -15,11 +15,12 @@ from PyQt6.QtCore import Qt
 import database
 from database import APP_DATA_DIR, IS_SANDBOX
 
-APP_VERSION = "0.8.4"
-DEV_MODE = True
+APP_VERSION = "0.8.5"
+DEV_MODE = False
 
 # Теперь config.py лежит в папке core, поэтому BASE_DIR это папка уровнем выше
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+APP_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else BASE_DIR
 LOG_FILE = os.path.join(APP_DATA_DIR if IS_SANDBOX else BASE_DIR, "run.log")
 
 # --- НАСТРОЙКА ЛОГИРОВАНИЯ ---

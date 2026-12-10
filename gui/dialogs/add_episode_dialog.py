@@ -1,7 +1,8 @@
 import os
-from PyQt6.QtWidgets import QDialog, QFormLayout, QHBoxLayout, QLineEdit, QPushButton, QFileDialog, QComboBox, QSpinBox, QCheckBox
+from PyQt6.QtWidgets import QDialog, QFormLayout, QHBoxLayout, QLineEdit, QPushButton, QFileDialog, QComboBox, QSpinBox, QCheckBox, QLabel
 from core.config import _
 from database import get_episodes
+from core.integrations.obs_markers import find_obs_artifacts
 
 class AddEpisodeDialog(QDialog):
     def __init__(
@@ -17,6 +18,7 @@ class AddEpisodeDialog(QDialog):
         self.config = config
         self.plan_mode = plan_mode
         self.locked_ep_number = locked_ep_number
+        self.obs_artifacts = None
 
         if plan_mode:
             self.setWindowTitle(_("title_plan_episode", "Запланировать эпизод"))
@@ -72,6 +74,16 @@ class AddEpisodeDialog(QDialog):
                 _("mode_optimize_edit"),
             ])
             layout.addRow(f"{_('lbl_action')}:", self.process_mode_combo)
+            self.markers_info_label = QLabel()
+            self.markers_info_label.setWordWrap(True)
+            self.markers_info_label.setStyleSheet("color: #16a34a; font-weight: 500;")
+            self.markers_info_label.setVisible(False)
+            layout.addRow(self.markers_info_label)
+
+            self.copy_screenshots_cb = QCheckBox(_("chk_copy_obs_screenshots"))
+            self.copy_screenshots_cb.setChecked(False)
+            self.copy_screenshots_cb.setVisible(False)
+            layout.addRow(self.copy_screenshots_cb)
 
         btn_layout = QHBoxLayout()
         confirm_text = _("btn_plan_confirm", "Запланировать") if plan_mode else _("btn_add_and_convert")
@@ -103,6 +115,7 @@ class AddEpisodeDialog(QDialog):
             # Если это mkv или avi, ставим индекс 1 ("Быстрый Remux")
             else:
                 self.process_mode_combo.setCurrentIndex(1)
+            self._check_obs_markers(file)
 
     def update_episode_number(self):
         if self.locked_ep_number is not None:
@@ -120,3 +133,41 @@ class AddEpisodeDialog(QDialog):
             self.ep_spinbox.setValue(max_ep + 1)
         else:
             self.ep_spinbox.setValue(1)
+
+    def _check_obs_markers(self, video_path: str) -> None:
+        self.obs_artifacts = find_obs_artifacts(video_path)
+        if self.obs_artifacts:
+            json_name = os.path.basename(self.obs_artifacts.json_path)
+            self.markers_info_label.setText(
+                _("lbl_obs_markers_found").format(
+                    name=json_name,
+                    count=self.obs_artifacts.markers_count,
+                )
+            )
+            self.markers_info_label.setVisible(True)
+
+            if self.obs_artifacts.has_screenshots:
+                self.copy_screenshots_cb.setText(
+                    _("chk_copy_obs_screenshots_count").format(
+                        count=self.obs_artifacts.screenshots_count
+                    )
+                )
+                self.copy_screenshots_cb.setChecked(False)
+                self.copy_screenshots_cb.setVisible(True)
+            else:
+                self.copy_screenshots_cb.setChecked(False)
+                self.copy_screenshots_cb.setVisible(False)
+        else:
+            self.markers_info_label.setVisible(False)
+            self.copy_screenshots_cb.setChecked(False)
+            self.copy_screenshots_cb.setVisible(False)
+
+    def has_obs_markers(self) -> bool:
+        return self.obs_artifacts is not None
+
+    def should_copy_screenshots(self) -> bool:
+        return bool(
+            self.obs_artifacts
+            and self.obs_artifacts.has_screenshots
+            and self.copy_screenshots_cb.isChecked()
+        )

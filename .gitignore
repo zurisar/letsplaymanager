@@ -5,6 +5,7 @@ __pycache__/
 letsplaymanager.code-workspace
 build_full.bat
 run.log
+!prompt.txt
 /build/
 /release/
 /dist/

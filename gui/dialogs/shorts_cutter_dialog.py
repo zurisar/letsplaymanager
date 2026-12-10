@@ -6,15 +6,19 @@ from PyQt6.QtWidgets import (
     QTextEdit, QTimeEdit, QVBoxLayout, QWidget,
 )
 
-import database as db
 from core.config import _
 from core.ffmpeg_process import FFmpegProcess, FFprobeProcess, MediaInfo, ProgressSnapshot
+from core.integrations.obs_markers import (
+    import_markers_from_json_file,
+    markers_to_segments,
+    resolve_episode_markers,
+    save_segments_to_db,
+)
 from core.segment_engine import (
     Segment,
     build_split_tasks,
     format_timestamp,
     load_segments_from_file,
-    segments_from_db_markers,
     validate_segments,
 )
 from core.transcoder import TranscodeTask, get_all_profiles
@@ -159,13 +163,12 @@ class SegmentSplitWidget(QWidget):
 
         btn_import = QPushButton(f"📥 {_('btn_import_timestamps')}")
         btn_import.setToolTip(_("tooltip_import_timestamps"))
-        btn_import.clicked.connect(self._import_from_file)
+        btn_import.clicked.connect(self._import_markers)
         ctrl_row.addWidget(btn_import)
 
-        if self.episode_id is not None and hasattr(db, "get_episode_markers"):
-            btn_db = QPushButton(f"🔖 {_('btn_load_episode_markers')}")
-            btn_db.clicked.connect(self._import_from_db)
-            ctrl_row.addWidget(btn_db)
+        self.btn_save_db = QPushButton(f"💾 {_('btn_save_markers_db')}")
+        self.btn_save_db.clicked.connect(lambda: self._save_markers_to_db(silent=False))
+        ctrl_row.addWidget(self.btn_save_db)
 
         ctrl_row.addStretch()
 
@@ -196,14 +199,18 @@ class SegmentSplitWidget(QWidget):
         opt_row.addWidget(self.fps_chk)
 
         opt_row.addSpacing(12)
-        opt_row.addWidget(QLabel(_("lbl_transcode_profile")))
+        self.profile_label = QLabel(_("lbl_transcode_profile"))
         self.profile_combo = QComboBox()
         self._populate_profiles()
+        self.profile_label.setVisible(show_profile_selector)
+        self.profile_combo.setVisible(show_profile_selector)
+        opt_row.addWidget(self.profile_label)
         opt_row.addWidget(self.profile_combo, 1)
         layout.addLayout(opt_row)
 
         self._on_mode_toggled(self.is_shorts)
         self._update_encode_controls()
+        self._update_db_button()
         self.add_row()
 
         opt_row.addSpacing(12)
@@ -264,6 +271,7 @@ class SegmentSplitWidget(QWidget):
             self, _("dialog_select_source"), start_dir, flt
         )
         if file:
+            self.set_episode_id(None)
             self.set_source_file(file)
 
     def set_source_file(self, path: str) -> None:
@@ -272,6 +280,15 @@ class SegmentSplitWidget(QWidget):
         self.duration_label.setText("")
         if path and os.path.exists(path):
             self._start_probe(path)
+
+    def set_episode_id(self, episode_id: int | None) -> None:
+        self.episode_id = episode_id
+        self._update_db_button()
+
+    def _update_db_button(self) -> None:
+        has_ep = self.episode_id is not None
+        self.btn_save_db.setEnabled(has_ep)
+        self.btn_save_db.setToolTip("" if has_ep else _("tooltip_save_markers_db_disabled"))
 
     def _browse_output_dir(self) -> None:
         start_dir = self.out_dir_input.text().strip() or os.path.dirname(self.file_input.text().strip())
@@ -336,37 +353,85 @@ class SegmentSplitWidget(QWidget):
 
     # -- импорт таймстампов
 
-    def _import_from_file(self) -> None:
-        start_dir = os.path.dirname(self.file_input.text().strip()) or ""
+    def _import_markers(self) -> None:
+        """Единый импорт маркеров: БД -> файл в папке эпизода -> диалог выбора файла."""
+        src = self.file_input.text().strip()
+        ep_folder = os.path.dirname(src) if src else ""
+        dur = self.media_info.duration if self.media_info else None
+
+        if self.episode_id is not None:
+            resolved = resolve_episode_markers(
+                self.episode_id,
+                episode_folder=ep_folder,
+                video_path=src,
+                auto_import_to_db=True,
+            )
+            if resolved.markers:
+                segments = markers_to_segments(
+                    resolved.markers,
+                    default_duration=60.0,
+                    media_duration=dur,
+                )
+                self.set_segments(segments)
+                return
+
         path, _flt = QFileDialog.getOpenFileName(
             self,
             _("dlg_import_timestamps"),
-            start_dir,
-            "Timestamps (*.json *.jsonl *.txt);;All Files (*.*)",
+            ep_folder,
+            "Timestamps (*.markers.json *.json *.jsonl *.txt);;All Files (*.*)",
         )
         if not path:
             return
+
+        ext = os.path.splitext(path)[1].lower()
         try:
-            dur = self.media_info.duration if self.media_info else None
-            segments = load_segments_from_file(path, default_duration=60.0, media_duration=dur)
+            if ext in (".json", ".jsonl") and self.episode_id is not None:
+                import_markers_from_json_file(
+                    episode_id=self.episode_id,
+                    json_path=path,
+                    episode_folder=ep_folder,
+                    copy_to_episode=True,
+                    copy_screenshots=False,
+                )
+                resolved = resolve_episode_markers(
+                    self.episode_id,
+                    episode_folder=ep_folder,
+                    video_path=src,
+                    auto_import_to_db=False,
+                )
+                segments = markers_to_segments(
+                    resolved.markers,
+                    default_duration=60.0,
+                    media_duration=dur,
+                )
+            else:
+                segments = load_segments_from_file(path, default_duration=60.0, media_duration=dur)
         except OSError as e:
             QMessageBox.warning(self, _("msg_title_error"), str(e))
             return
+
         if not segments:
             QMessageBox.information(self, _("msg_title_info"), _("msg_no_timestamps_found"))
             return
         self.set_segments(segments)
 
-    def _import_from_db(self) -> None:
+    def _save_markers_to_db(self, silent: bool = False) -> None:
         if self.episode_id is None:
             return
-        markers = db.get_episode_markers(self.episode_id)
-        if not markers:
-            QMessageBox.information(self, _("msg_title_info"), _("msg_no_episode_markers"))
+        segments = [s for s in self.get_segments() if s.is_valid]
+        if not segments:
             return
-        dur = self.media_info.duration if self.media_info else None
-        segments = segments_from_db_markers(markers, default_duration=60.0, media_duration=dur)
-        self.set_segments(segments)
+        for s in segments:
+            s.marker_type = "short" if self.is_shorts else "chapter"
+            s.source = "manual"
+        count = save_segments_to_db(self.episode_id, segments)
+        if not silent:
+            QMessageBox.information(
+                self,
+                _("markers_mgr_title"),
+                _("msg_markers_saved_db").format(count=count),
+            )
 
     # -- сборка задач через SegmentEngine
 
@@ -383,6 +448,9 @@ class SegmentSplitWidget(QWidget):
         errors = validate_segments(segments, media_duration=dur, allow_overlap=True)
         if errors:
             return [], errors
+
+        if self.episode_id is not None:
+            self._save_markers_to_db(silent=True)
 
         target_fps = 60 if self.fps_chk.isChecked() else None
         precise = self.precise_chk.isChecked()
