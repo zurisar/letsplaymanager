@@ -10,6 +10,7 @@ from database import (get_all_episodes_for_schedule, get_all_shorts_for_schedule
                       update_episode_publish_date, update_short_field, get_episode_metadata)
 from gui.dialogs.calendar_dialog import CalendarDialog
 from gui.dialogs.assign_episode_dialog import AssignEpisodeDialog
+from gui.dialogs.shift_schedule_dialog import ShiftScheduleDialog
 
 
 def _parse_schedule_date(item):
@@ -67,9 +68,16 @@ class ScheduleDialog(QDialog):
         table_and_calendar_layout.addWidget(self.reference_calendar, stretch=0)
         layout.addLayout(table_and_calendar_layout)
         
+        bottom_layout = QHBoxLayout()
+        shift_btn = QPushButton(_("btn_shift_schedule"))
+        shift_btn.clicked.connect(self.open_shift_schedule_dialog)
         close_btn = QPushButton(_("btn_close"))
         close_btn.clicked.connect(self.accept)
-        layout.addWidget(close_btn)
+
+        bottom_layout.addWidget(shift_btn)
+        bottom_layout.addStretch()
+        bottom_layout.addWidget(close_btn)
+        layout.addLayout(bottom_layout)
         
         self.load_data()
 
@@ -228,6 +236,7 @@ class ScheduleDialog(QDialog):
             self.table.setItem(row, 2, date_item)
             self.table.setItem(row, 3, ready_item)
 
+        self.cached_items = combined_list
         self.update_calendar_highlights(combined_list)
 
     def on_cell_clicked(self, row, column):
@@ -316,3 +325,12 @@ class ScheduleDialog(QDialog):
                     self.reference_calendar.setDateTextFormat(qdate, fmt)
                 except ValueError:
                     continue
+
+    def open_shift_schedule_dialog(self):
+        dlg = ShiftScheduleDialog(self, preselected_game_name=self.selected_game_name)
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.shifted_count > 0:
+            self.load_data()
+            if self.selected_game_name:
+                self.highlight_selected_game_dates(self.selected_game_name)
+            if hasattr(self.parent(), "update_table"):
+                self.parent().update_table()

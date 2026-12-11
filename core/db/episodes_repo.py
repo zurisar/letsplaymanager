@@ -1,6 +1,7 @@
 import json
 import uuid
 from datetime import date
+from datetime import date, datetime, timedelta
 from core.db.connection import get_connection
 from core.db.schema import _is_future_date
 
@@ -603,3 +604,119 @@ def replace_episode_markers(episode_id: int, markers: list[dict]) -> int:
                 rows,
             )
     return len(rows)
+
+# --- Массовый сдвиг расписания ---
+
+_SHIFT_EXCLUDED_STATUSES = ("published", "archived")
+
+
+def _parse_publish_date(date_str: str | None) -> date | None:
+    if not date_str:
+        return None
+    raw = str(date_str).strip()
+    if not raw:
+        return None
+    for fmt in ("%d.%m.%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(raw, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _select_shiftable_episodes(
+    conn,
+    game_id: int | None = None,
+    start_date: date | None = None,
+) -> list[dict]:
+    """Внутренняя выборка неопубликованных будущих эпизодов (включая сегодня) с датой выхода."""
+    today = date.today()
+    effective_start = max(start_date, today) if start_date is not None else today
+
+    conditions = [
+        "e.sources_deleted = 0",
+        "COALESCE(TRIM(e.publish_date), '') != ''",
+        "COALESCE(e.status, 'draft') NOT IN ('published', 'archived')",
+    ]
+    params: list = []
+
+    if game_id is not None:
+        conditions.append("e.game_id = ?")
+        params.append(game_id)
+    else:
+        conditions.append("COALESCE(g.status, 'active') != 'archived'")
+
+    query = f"""
+        SELECT e.id, e.game_id, COALESCE(g.name, '') AS game_name,
+               e.number, e.publish_date, COALESCE(e.status, 'draft') AS status
+        FROM episodes e
+        LEFT JOIN games g ON g.id = e.game_id
+        WHERE {' AND '.join(conditions)}
+    """
+    cursor = conn.cursor()
+    cursor.execute(query, params)
+
+    result: list[dict] = []
+    for ep_id, g_id, g_name, ep_num, pub_date_str, status in cursor.fetchall():
+        parsed = _parse_publish_date(pub_date_str)
+        if parsed is None or parsed < effective_start:
+            continue
+        result.append({
+            "id": ep_id,
+            "game_id": g_id,
+            "game_name": g_name,
+            "number": ep_num,
+            "publish_date": pub_date_str,
+            "parsed_date": parsed,
+            "status": status,
+        })
+
+    result.sort(key=lambda item: (item["parsed_date"], item["game_name"].lower(), item["number"]))
+    return result
+
+
+def get_episodes_for_schedule_shift(
+    game_id: int | None = None,
+    start_date: date | None = None,
+) -> list[dict]:
+    """Возвращает список эпизодов, попадающих под сдвиг расписания (для превью и расчёта лимита)."""
+    with get_connection() as conn:
+        return _select_shiftable_episodes(conn, game_id=game_id, start_date=start_date)
+
+
+def shift_episodes_schedule(
+    days_delta: int,
+    game_id: int | None = None,
+    start_date: date | None = None,
+) -> int:
+    """
+    Сдвигает publish_date всех подходящих эпизодов на days_delta дней в одной транзакции.
+    Блокирует уход любой даты в прошлое (< today). Возвращает количество обновлённых записей.
+    """
+    if days_delta == 0:
+        return 0
+
+    today = date.today()
+    delta = timedelta(days=int(days_delta))
+
+    with get_connection() as conn:
+        episodes = _select_shiftable_episodes(conn, game_id=game_id, start_date=start_date)
+        if not episodes:
+            return 0
+
+        updates: list[tuple[str, int]] = []
+        for ep in episodes:
+            new_date = ep["parsed_date"] + delta
+            if new_date < today:
+                raise ValueError("Cannot shift episode publish date into the past")
+            updates.append((new_date.strftime("%d.%m.%Y"), ep["id"]))
+
+        cursor = conn.cursor()
+        cursor.executemany(
+            "UPDATE episodes SET publish_date = ? WHERE id = ?",
+            updates,
+        )
+        for _, ep_id in updates:
+            recalculate_episode_status(ep_id, conn=conn)
+
+        return len(updates)

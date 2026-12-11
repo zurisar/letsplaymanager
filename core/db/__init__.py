@@ -62,6 +62,8 @@ from core.db.episodes_repo import (
     get_episode_paths,
     has_episode_markers,
     replace_episode_markers,
+    get_episodes_for_schedule_shift,
+    shift_episodes_schedule,
 )
 from core.db.shorts_repo import (
     get_shorts,

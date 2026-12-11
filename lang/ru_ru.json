@@ -638,6 +638,24 @@
     "tooltip_save_markers_db_disabled": "Доступно при открытии видео из эпизода",
     "markers_tooltip_open_screenshot": "Открыть скриншот",
     "markers_tooltip_no_screenshot": "Скриншот отсутствует",
-    "markers_screenshot_not_found": "Файл скриншота не найден на диске."
+    "markers_screenshot_not_found": "Файл скриншота не найден на диске.",
+    "btn_shift_schedule": "Сдвинуть расписание",
+    "title_shift_schedule": "Сдвиг расписания эпизодов",
+    "lbl_shift_scope": "Область:",
+    "shift_scope_all": "Все запланированные эпизоды",
+    "lbl_shift_origin": "Точка отсчёта:",
+    "shift_from_date": "Начиная с даты:",
+    "shift_all_future": "Все будущие серии",
+    "lbl_shift_days": "Смещение:",
+    "shift_days_suffix": "дн.",
+    "shift_past_limit_today": "Сдвиг назад недоступен: самый ранний эпизод выходит сегодня.",
+    "shift_past_limit_days": "Максимальный сдвиг назад: -{days} дн. (даты не уходят в прошлое).",
+    "shift_preview_empty": "Нет подходящих эпизодов для сдвига.",
+    "shift_preview_zero_single": "Найдено эпизодов: {count} ({date}). Укажите смещение в днях.",
+    "shift_preview_zero_range": "Найдено эпизодов: {count} ({start}–{end}). Укажите смещение в днях.",
+    "shift_preview_single": "Будет сдвинуто эпизодов: {count} (с {old_date} на {new_date})",
+    "shift_preview_range": "Будет сдвинуто эпизодов: {count} (с {old_start}–{old_end} на {new_start}–{new_end})",
+    "btn_apply_shift": "Применить сдвиг",
+    "msg_shift_past_error": "Нельзя сдвинуть даты выхода эпизодов в прошлое."
         
 }
