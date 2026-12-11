@@ -635,6 +635,9 @@
     "msg_select_episode_first": "Сначала выберите эпизод в таблице.",
     "btn_save_markers_db": "Сохранить в БД",
     "msg_markers_saved_db": "Маркеры сохранены в БД: {count}",
-    "tooltip_save_markers_db_disabled": "Доступно при открытии видео из эпизода"
+    "tooltip_save_markers_db_disabled": "Доступно при открытии видео из эпизода",
+    "markers_tooltip_open_screenshot": "Открыть скриншот",
+    "markers_tooltip_no_screenshot": "Скриншот отсутствует",
+    "markers_screenshot_not_found": "Файл скриншота не найден на диске."
         
 }

@@ -631,5 +631,8 @@
     "msg_select_episode_first": "Please select an episode in the table first.",
     "btn_save_markers_db": "Save to DB",
     "msg_markers_saved_db": "Markers saved to DB: {count}",
-    "tooltip_save_markers_db_disabled": "Available when opened from an episode"
+    "tooltip_save_markers_db_disabled": "Available when opened from an episode",
+    "markers_tooltip_open_screenshot": "Open screenshot",
+    "markers_tooltip_no_screenshot": "No screenshot",
+    "markers_screenshot_not_found": "Screenshot file not found on disk."
     }

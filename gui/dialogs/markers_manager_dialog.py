@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from core.config import _
+from core.config import _, open_path
 from core.db.episodes_repo import (
     get_episode_markers,
     get_episode_paths,
@@ -133,7 +133,7 @@ class MarkersManagerDialog(QDialog):
         header.setSectionResizeMode(self.COL_END, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(self.COL_TYPE, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(self.COL_LABEL, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(self.COL_SCREENSHOT, QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(self.COL_SCREENSHOT, QHeaderView.ResizeMode.ResizeToContents)
         self.table.setColumnWidth(self.COL_SCREENSHOT, 170)
 
         root.addWidget(self.table, stretch=1)
@@ -163,7 +163,7 @@ class MarkersManagerDialog(QDialog):
         self.btn_save.setDefault(True)
         self.btn_save.clicked.connect(self._on_save)
 
-        self.btn_cancel = QPushButton(_("cancel"), self)
+        self.btn_cancel = QPushButton(_("btn_cancel"), self)
         self.btn_cancel.clicked.connect(self.reject)
 
         btn_row.addWidget(self.btn_save)
@@ -179,7 +179,7 @@ class MarkersManagerDialog(QDialog):
             self._append_row(
                 start_sec=m.get("start_sec", 0.0),
                 end_sec=m.get("end_sec"),
-                marker_type=m.get("marker_type") or "chapter",
+                marker_type=m.get("marker_type") or "note",
                 label=m.get("label") or "",
                 screenshot_path=m.get("screenshot_path") or "",
                 source=m.get("source") or "manual",
@@ -218,11 +218,31 @@ class MarkersManagerDialog(QDialog):
         else:
             self.lbl_diff_notice.setVisible(False)
 
+    def _resolve_screenshot_path(self, rel_or_abs: str) -> str:
+        if not rel_or_abs:
+            return ""
+        if os.path.isabs(rel_or_abs):
+            return rel_or_abs
+        if self.episode_folder:
+            return os.path.join(self.episode_folder, rel_or_abs)
+        return rel_or_abs
+
+    def _open_screenshot(self, rel_or_abs: str) -> None:
+        full_path = self._resolve_screenshot_path(rel_or_abs)
+        if full_path and os.path.isfile(full_path):
+            open_path(full_path)
+        else:
+            QMessageBox.warning(
+                self,
+                _("msg_title_error"),
+                _("markers_screenshot_not_found"),
+            )
+
     def _append_row(
         self,
         start_sec: float = 0.0,
         end_sec: float | None = None,
-        marker_type: str = "chapter",
+        marker_type: str = "note",
         label: str = "",
         screenshot_path: str = "",
         source: str = "manual",
@@ -248,18 +268,30 @@ class MarkersManagerDialog(QDialog):
 
         self.table.setItem(row, self.COL_LABEL, QTableWidgetItem(label))
 
-        ss_item = QTableWidgetItem(screenshot_path)
+        # Храним относительный путь в UserRole ячейки, а отображаем кнопку просмотра
+        ss_item = QTableWidgetItem("")
         ss_item.setFlags(ss_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-        if screenshot_path:
-            ss_item.setToolTip(screenshot_path)
+        ss_item.setData(Qt.ItemDataRole.UserRole, screenshot_path)
         self.table.setItem(row, self.COL_SCREENSHOT, ss_item)
+
+        btn_ss = QPushButton("🖼️", self.table)
+        btn_ss.setFixedWidth(40)
+        full_ss = self._resolve_screenshot_path(screenshot_path)
+        if full_ss and os.path.isfile(full_ss):
+            btn_ss.setEnabled(True)
+            btn_ss.setToolTip(f"{_('markers_tooltip_open_screenshot')}\n{screenshot_path}")
+            btn_ss.clicked.connect(lambda _chk=False, p=screenshot_path: self._open_screenshot(p))
+        else:
+            btn_ss.setEnabled(False)
+            btn_ss.setToolTip(_("markers_tooltip_no_screenshot"))
+        self.table.setCellWidget(row, self.COL_SCREENSHOT, btn_ss)
 
         return row
 
     # ------------------------------------------------------------------ действия
 
     def _on_add_row(self) -> None:
-        row = self._append_row(start_sec=0.0, end_sec=None, marker_type="chapter", source="manual")
+        row = self._append_row(start_sec=0.0, end_sec=None, marker_type="note", source="manual")
         self.table.selectRow(row)
         self.table.editItem(self.table.item(row, self.COL_START))
 
@@ -309,7 +341,7 @@ class MarkersManagerDialog(QDialog):
         except Exception as exc:
             QMessageBox.critical(
                 self,
-                _("error"),
+                _("msg_title_error"),
                 _("markers_import_error").format(error=str(exc)),
             )
             return
@@ -339,7 +371,7 @@ class MarkersManagerDialog(QDialog):
             except ValueError:
                 QMessageBox.warning(
                     self,
-                    _("error"),
+                    _("msg_title_error"),
                     _("markers_err_invalid_start").format(row=row + 1, value=start_text),
                 )
                 self.table.selectRow(row)
@@ -352,7 +384,7 @@ class MarkersManagerDialog(QDialog):
                 except ValueError:
                     QMessageBox.warning(
                         self,
-                        _("error"),
+                        _("msg_title_error"),
                         _("markers_err_invalid_end").format(row=row + 1, value=end_text),
                     )
                     self.table.selectRow(row)
@@ -360,7 +392,7 @@ class MarkersManagerDialog(QDialog):
                 if end_sec <= start_sec:
                     QMessageBox.warning(
                         self,
-                        _("error"),
+                        _("msg_title_error"),
                         _("markers_err_end_before_start").format(row=row + 1),
                     )
                     self.table.selectRow(row)
@@ -375,7 +407,9 @@ class MarkersManagerDialog(QDialog):
                     "end_sec": end_sec,
                     "marker_type": marker_type,
                     "label": (label_item.text() if label_item else "").strip(),
-                    "screenshot_path": (ss_item.text() if ss_item else "").strip(),
+                    "screenshot_path": (
+                        (ss_item.data(Qt.ItemDataRole.UserRole) or "") if ss_item else ""
+                    ).strip(),
                     "source": source,
                 }
             )

@@ -364,7 +364,7 @@ class EpisodeMetadataDialog(QDialog):
             )
             return
 
-        formatted = format_markers_for_timecodes(markers, include_labels=False)
+        formatted = format_markers_for_timecodes(markers, include_labels=True)
         existing = self.timecodes_input.toPlainText().strip()
         if existing:
             ans = QMessageBox.question(

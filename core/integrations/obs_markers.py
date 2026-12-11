@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import re
 from dataclasses import dataclass
 
 from core.db.episodes_repo import (
@@ -178,7 +179,7 @@ def find_episode_markers_file(
 def parse_obs_markers_file(
     json_path: str,
     keep_screenshots: bool = True,
-    default_marker_type: str = "chapter",
+    default_marker_type: str = "note",
 ) -> list[dict]:
     """Парсит файл маркеров OBS в список словарей формата таблицы episode_markers.
 
@@ -454,14 +455,30 @@ def format_timecode_short(seconds: float) -> str:
     return f"{m:02d}:{s:02d}"
 
 
-def format_markers_for_timecodes(markers: list[dict], include_labels: bool = False) -> str:
-    """Формирует построчный список таймкодов для окна метаданных: '00:02 - '."""
+_DEFAULT_OBS_LABEL_RE = re.compile(r"^(?:Marker|Segment)\s*#\d+$", re.IGNORECASE)
+
+
+def is_default_marker_label(label: str) -> bool:
+    """Возвращает True, если подпись пустая или дефолтная от OBS-плагина."""
+    text = (label or "").strip()
+    return not text or bool(_DEFAULT_OBS_LABEL_RE.match(text))
+
+
+def format_markers_for_timecodes(markers: list[dict], include_labels: bool = True) -> str:
+    """Формирует построчный список таймкодов для окна метаданных.
+
+    Если подпись изменена пользователем — выводит '04:15 - Босс-файт'.
+    Если подпись пустая или дефолтная ('Marker #1', 'Segment #2') — выводит '04:15 - '.
+    """
     lines: list[str] = []
     ordered = sorted(markers, key=lambda m: float(m.get("start_sec") or 0.0))
     for m in ordered:
         tc = format_timecode_short(float(m.get("start_sec") or 0.0))
-        label = str(m.get("label") or "").strip() if include_labels else ""
-        lines.append(f"{tc} - {label}" if label else f"{tc} - ")
+        raw_label = str(m.get("label") or "").strip()
+        if include_labels and not is_default_marker_label(raw_label):
+            lines.append(f"{tc} - {raw_label}")
+        else:
+            lines.append(f"{tc} - ")
     return "\n".join(lines)
 
 
