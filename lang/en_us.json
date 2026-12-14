@@ -666,5 +666,21 @@
     "subs_pos_top": "Top",
     "btn_add_subtitle": "Add phrase",
     "err_subs_file_required": "Please select a subtitle file (.srt or .ass).",
-    "err_subs_empty": "Please add at least one phrase with non-empty text."
+    "err_subs_empty": "Please add at least one phrase with non-empty text.",
+    "lbl_audio_preflight": "Audio track preflight:",
+    "hint_audio_preflight": "Quick volume check for muted mic or clipping",
+    "btn_check_audio": "Check audio",
+    "col_audio_track": "Track",
+    "col_audio_mean": "Mean",
+    "col_audio_peak": "Peak",
+    "col_audio_status": "Status",
+    "status_audio_checking": "Analyzing audio tracks...",
+    "status_audio_checking_track": "Checking track {current} of {total}...",
+    "status_audio_all_ok": "Tracks checked: {count} — no issues found",
+    "status_audio_issues_found": "Issues found: {issues} of {total}",
+    "audio_status_ok": "OK",
+    "audio_status_silent": "Silent / empty",
+    "audio_status_quiet": "Too quiet",
+    "audio_status_clipping": "Clipping",
+    "err_no_audio_streams": "No audio streams found in this file."
     }

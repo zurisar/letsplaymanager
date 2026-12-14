@@ -50,6 +50,7 @@ from core.subtitle_engine import (
     build_burn_subtitles_command,
     build_smart_subtitles_pipeline,
 )
+from core.audio_preflight import AudioPreflightWorker, AudioTrackReport
 from gui.dialogs.shorts_cutter_dialog import SegmentSplitWidget
 from gui.dialogs.transcode_preset_dialog import TranscodePresetDialog
 
@@ -154,6 +155,7 @@ class TranscoderDialog(QDialog):
         self._subs_color_hex: str = "#FFFFFF"
         self._subs_media_info: MediaInfo | None = None
         self._subs_probe: FFprobeProcess | None = None
+        self._preflight_worker: AudioPreflightWorker | None = None
 
         self.setWindowTitle(_("title_transcoder_queue"))
         self.resize(980, 720)
@@ -1110,6 +1112,42 @@ class TranscoderDialog(QDialog):
         form.addRow(_("lbl_volume_balance"), vol_row)
 
         layout.addLayout(form)
+        # Префлайт-проверка аудиодорожек (#23)
+        preflight_frame = QFrame()
+        preflight_frame.setFrameShape(QFrame.Shape.StyledPanel)
+        pf_layout = QVBoxLayout(preflight_frame)
+        pf_layout.setContentsMargins(8, 6, 8, 6)
+
+        pf_head = QHBoxLayout()
+        pf_head.addWidget(QLabel(f"<b>{_('lbl_audio_preflight')}</b>"))
+        self.aud_preflight_status = QLabel(_("hint_audio_preflight"))
+        self.aud_preflight_status.setStyleSheet("color: #9aa0a6;")
+        pf_head.addWidget(self.aud_preflight_status, 1)
+
+        self.btn_audio_preflight = QPushButton(f"🔍 {_('btn_check_audio')}")
+        self.btn_audio_preflight.clicked.connect(self._audio_toggle_preflight)
+        pf_head.addWidget(self.btn_audio_preflight)
+        pf_layout.addLayout(pf_head)
+
+        self.aud_preflight_table = QTableWidget(0, 4)
+        self.aud_preflight_table.setHorizontalHeaderLabels([
+            _("col_audio_track"),
+            _("col_audio_mean"),
+            _("col_audio_peak"),
+            _("col_audio_status"),
+        ])
+        self.aud_preflight_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for col in (1, 2, 3):
+            self.aud_preflight_table.horizontalHeader().setSectionResizeMode(
+                col, QHeaderView.ResizeMode.ResizeToContents
+            )
+        self.aud_preflight_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.aud_preflight_table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+        self.aud_preflight_table.setMaximumHeight(130)
+        self.aud_preflight_table.setVisible(False)
+        pf_layout.addWidget(self.aud_preflight_table)
+
+        layout.addWidget(preflight_frame)
         layout.addStretch()
 
         bottom_row = QHBoxLayout()
@@ -1167,6 +1205,68 @@ class TranscoderDialog(QDialog):
             )
         )
 
+    def _audio_toggle_preflight(self) -> None:
+        if self._preflight_worker is not None and self._preflight_worker.isRunning():
+            self._preflight_worker.cancel()
+            return
+
+        v_path = self.aud_video_edit.text().strip()
+        if not v_path or not os.path.exists(v_path):
+            QMessageBox.warning(self, _("msg_title_error"), _("err_source_not_found"))
+            return
+
+        self.aud_preflight_table.setRowCount(0)
+        self.aud_preflight_table.setVisible(False)
+        self.aud_preflight_status.setText(_("status_audio_checking"))
+        self.btn_audio_preflight.setText(f"⏹️ {_('btn_cancel')}")
+
+        self._preflight_worker = AudioPreflightWorker(v_path, parent=self)
+        self._preflight_worker.progress.connect(self._on_preflight_progress)
+        self._preflight_worker.finished.connect(self._on_preflight_finished)
+        self._preflight_worker.start()
+
+    def _on_preflight_progress(self, current: int, total: int) -> None:
+        self.aud_preflight_status.setText(
+            _("status_audio_checking_track").format(current=current, total=total)
+        )
+
+    def _on_preflight_finished(self, ok: bool, reports: list[AudioTrackReport], error: str) -> None:
+        self.btn_audio_preflight.setText(f"🔍 {_('btn_check_audio')}")
+        self._preflight_worker = None
+
+        if not ok:
+            self.aud_preflight_status.setText(error or _("status_error"))
+            return
+
+        status_map = {
+            "ok": f"✅ {_('audio_status_ok')}",
+            "silent": f"❌ {_('audio_status_silent')}",
+            "quiet": f"⚠️ {_('audio_status_quiet')}",
+            "clipping": f"🔴 {_('audio_status_clipping')}",
+            "error": f"❌ {_('status_error')}",
+        }
+
+        self.aud_preflight_table.setRowCount(len(reports))
+        issues_count = 0
+        for row, rep in enumerate(reports):
+            if rep.status != "ok":
+                issues_count += 1
+            mean_txt = f"{rep.mean_volume:.1f} dB" if rep.mean_volume is not None else "—"
+            max_txt = f"{rep.max_volume:.1f} dB" if rep.max_volume is not None else "—"
+
+            self.aud_preflight_table.setItem(row, 0, QTableWidgetItem(rep.label))
+            self.aud_preflight_table.setItem(row, 1, QTableWidgetItem(mean_txt))
+            self.aud_preflight_table.setItem(row, 2, QTableWidgetItem(max_txt))
+            self.aud_preflight_table.setItem(row, 3, QTableWidgetItem(status_map.get(rep.status, rep.status)))
+
+        self.aud_preflight_table.setVisible(True)
+        if issues_count == 0:
+            self.aud_preflight_status.setText(_("status_audio_all_ok").format(count=len(reports)))
+        else:
+            self.aud_preflight_status.setText(
+                _("status_audio_issues_found").format(issues=issues_count, total=len(reports))
+            )
+
     # ================================================================
     # Вкладка 5: Нарезка (общий SegmentSplitWidget, профиль из общей панели)
     # ================================================================
@@ -1216,9 +1316,12 @@ class TranscoderDialog(QDialog):
         v_row = QHBoxLayout()
         self.subs_video_edit = QLineEdit()
         self.subs_video_edit.setReadOnly(True)
+        self.subs_dur_lbl = QLabel("")
+        self.subs_dur_lbl.setMinimumWidth(85)
         btn_v = QPushButton(_("btn_browse"))
-        btn_v.clicked.connect(lambda: self._pick_single_file(self.subs_video_edit, _VIDEO_FILTER))
+        btn_v.clicked.connect(self._subs_pick_video)
         v_row.addWidget(self.subs_video_edit, 1)
+        v_row.addWidget(self.subs_dur_lbl)
         v_row.addWidget(btn_v)
         form.addRow(_("lbl_source_file"), v_row)
 
@@ -1231,7 +1334,7 @@ class TranscoderDialog(QDialog):
 
         self.subs_stack = QStackedWidget()
 
-        # Режим 0: из .srt / .ass файла
+        # Режим 0: из .srt / .ass файла (полное перекодирование)
         p_file = QWidget()
         pf_lay = QFormLayout(p_file)
         s_row = QHBoxLayout()
@@ -1249,26 +1352,206 @@ class TranscoderDialog(QDialog):
         pf_lay.addRow("", hint_file)
         self.subs_stack.addWidget(p_file)
 
-        # Режим 1: ручное добавление (точечное перекодирование фрагментов)
+        # Режим 1: ручное добавление (умный кусочный хардсаб)
         p_manual = QWidget()
         pm_lay = QVBoxLayout(p_manual)
-        hint_manual = QLabel(_("hint_subs_manual_mode"))
-        hint_manual.setWordWrap(True)
-        hint_manual.setStyleSheet("color: #9aa0a6;")
-        pm_lay.addWidget(hint_manual)
-        pm_lay.addStretch()
-        self.subs_stack.addWidget(p_manual)
+        pm_lay.setContentsMargins(0, 0, 0, 0)
 
+        warn_lbl = QLabel(f"💡 {_('hint_subs_manual_warning')}")
+        warn_lbl.setWordWrap(True)
+        warn_lbl.setStyleSheet(
+            "background-color: rgba(255, 193, 7, 0.12); "
+            "border: 1px solid rgba(255, 193, 7, 0.45); "
+            "border-radius: 4px; padding: 6px 8px;"
+        )
+        pm_lay.addWidget(warn_lbl)
+
+        # Общий стиль субтитров
+        style_row = QHBoxLayout()
+        style_row.addWidget(QLabel(_("lbl_subs_font")))
+        self.subs_font_combo = QFontComboBox()
+        self.subs_font_combo.setCurrentText("Arial")
+        style_row.addWidget(self.subs_font_combo, 1)
+
+        style_row.addWidget(QLabel(_("lbl_subs_size")))
+        self.subs_size_spin = QSpinBox()
+        self.subs_size_spin.setRange(16, 160)
+        self.subs_size_spin.setValue(48)
+        style_row.addWidget(self.subs_size_spin)
+
+        self.subs_color_btn = QPushButton(_("btn_subs_color"))
+        self.subs_color_btn.clicked.connect(self._subs_pick_color)
+        self._update_subs_color_button()
+        style_row.addWidget(self.subs_color_btn)
+
+        style_row.addWidget(QLabel(_("lbl_subs_position")))
+        self.subs_pos_combo = QComboBox()
+        self.subs_pos_combo.addItem(_("subs_pos_bottom"), "bottom")
+        self.subs_pos_combo.addItem(_("subs_pos_middle"), "middle")
+        self.subs_pos_combo.addItem(_("subs_pos_top"), "top")
+        style_row.addWidget(self.subs_pos_combo)
+        pm_lay.addLayout(style_row)
+
+        # Панель добавления строк
+        ctrl_row = QHBoxLayout()
+        btn_add_sub = QPushButton(f"➕ {_('btn_add_subtitle')}")
+        btn_add_sub.clicked.connect(self._subs_add_row)
+        ctrl_row.addWidget(btn_add_sub)
+        ctrl_row.addStretch()
+        pm_lay.addLayout(ctrl_row)
+
+        subs_scroll = QScrollArea()
+        subs_scroll.setWidgetResizable(True)
+        subs_cont = QWidget()
+        self.subs_rows_layout = QVBoxLayout(subs_cont)
+        self.subs_rows_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        subs_scroll.setWidget(subs_cont)
+        pm_lay.addWidget(subs_scroll, 1)
+
+        self.subs_stack.addWidget(p_manual)
         layout.addWidget(self.subs_stack, 1)
 
         btn_row = QHBoxLayout()
         btn_row.addStretch()
         self.subs_enqueue_btn = QPushButton(f"➕ {_('btn_add_to_queue')}")
-        self.subs_enqueue_btn.setEnabled(False)
-        self.subs_enqueue_btn.setToolTip(_("tooltip_feature_in_progress"))
+        self.subs_enqueue_btn.setStyleSheet("font-weight: bold; padding: 6px 16px;")
+        self.subs_enqueue_btn.clicked.connect(self._subs_enqueue)
         btn_row.addWidget(self.subs_enqueue_btn)
         layout.addLayout(btn_row)
+
+        self._subs_add_row()
+        self._on_subs_mode_changed()
         return w
+
+    def _subs_pick_video(self) -> None:
+        path, _flt = QFileDialog.getOpenFileName(
+            self, _("dialog_select_source"), self._default_dir(), _VIDEO_FILTER
+        )
+        if path:
+            self._subs_set_video(path)
+
+    def _subs_set_video(self, path: str) -> None:
+        self.subs_video_edit.setText(path)
+        self._subs_media_info = None
+        self.subs_dur_lbl.setText("...")
+        if self._subs_probe is not None:
+            self._subs_probe.cancel()
+        self._subs_probe = FFprobeProcess(path, parent=self)
+        self._subs_probe.finished.connect(self._on_subs_probed)
+        self._subs_probe.start()
+
+    def _on_subs_probed(self, ok: bool, info) -> None:
+        self._subs_media_info = info if ok else None
+        if self._subs_media_info and self._subs_media_info.duration > 0:
+            self.subs_dur_lbl.setText(format_timestamp(self._subs_media_info.duration, False))
+        else:
+            self.subs_dur_lbl.setText("")
+
+    def _subs_pick_color(self) -> None:
+        color = QColorDialog.getColor(QColor(self._subs_color_hex), self, _("dlg_select_subs_color"))
+        if color.isValid():
+            self._subs_color_hex = color.name().upper()
+            self._update_subs_color_button()
+
+    def _update_subs_color_button(self) -> None:
+        c = QColor(self._subs_color_hex)
+        text_col = "#000000" if c.lightness() > 128 else "#FFFFFF"
+        self.subs_color_btn.setStyleSheet(
+            f"background-color: {self._subs_color_hex}; color: {text_col}; padding: 3px 10px;"
+        )
+
+    def _subs_add_row(self) -> None:
+        row = _SubtitleRowWidget()
+        row.btn_del.clicked.connect(lambda: self._subs_remove_row(row))
+        self._subs_rows.append(row)
+        self.subs_rows_layout.addWidget(row)
+
+    def _subs_remove_row(self, row: _SubtitleRowWidget) -> None:
+        if len(self._subs_rows) <= 1:
+            return
+        if row in self._subs_rows:
+            self._subs_rows.remove(row)
+            self.subs_rows_layout.removeWidget(row)
+            row.deleteLater()
+
+    def _subs_enqueue(self) -> None:
+        v_path = self.subs_video_edit.text().strip()
+        if not v_path or not os.path.exists(v_path):
+            QMessageBox.warning(self, _("msg_title_error"), _("err_source_not_found"))
+            return
+
+        directory, filename = os.path.split(v_path)
+        base_name, src_ext = os.path.splitext(filename)
+        mode = self.subs_mode_combo.currentData()
+
+        if mode == "file":
+            s_path = self.subs_file_edit.text().strip()
+            if not s_path or not os.path.exists(s_path):
+                QMessageBox.warning(self, _("msg_title_error"), _("err_subs_file_required"))
+                return
+
+            encode_prof = self._active_profile_key(require_encode=True)
+            out_ext = get_profile_output_ext(encode_prof, v_path)
+            out_path = os.path.join(directory, f"{base_name} (hardsub){out_ext}")
+            dur = self._subs_media_info.duration if self._subs_media_info else 0.0
+
+            built = build_burn_subtitles_command(
+                input_path=v_path,
+                subs_path=s_path,
+                output_path=out_path,
+                profile_key=encode_prof,
+                duration=dur,
+            )
+            self.qm.enqueue(
+                TranscodeTask(
+                    title=f"{filename} [Subtitles]",
+                    input_path=v_path,
+                    output_path=out_path,
+                    profile_key=encode_prof,
+                    raw_args=built.args,
+                    expected_duration=built.expected_duration,
+                    temp_files=built.temp_files,
+                )
+            )
+            return
+
+        # Режим ручного кусочного хардсаба
+        entries = [r.to_entry() for r in self._subs_rows]
+        valid_entries = [e for e in entries if e.is_valid]
+        if not valid_entries:
+            QMessageBox.warning(self, _("msg_title_error"), _("err_subs_empty"))
+            return
+
+        dur = self._subs_media_info.duration if self._subs_media_info else 0.0
+        if dur > 0:
+            for idx, e in enumerate(valid_entries, start=1):
+                if e.start >= dur:
+                    QMessageBox.warning(
+                        self,
+                        _("msg_title_error"),
+                        _("err_seg_out_of_range").format(idx=idx, limit=format_timestamp(dur, False)),
+                    )
+                    return
+
+        style = SubtitleStyle(
+            font_name=self.subs_font_combo.currentFont().family(),
+            font_size=self.subs_size_spin.value(),
+            color_hex=self._subs_color_hex,
+            alignment=self.subs_pos_combo.currentData() or "bottom",
+        )
+        out_path = os.path.join(directory, f"{base_name} (hardsub){src_ext or '.mp4'}")
+
+        self.qm.enqueue(
+            TranscodeTask(
+                title=f"{filename} [Smart Hardsub ×{len(valid_entries)}]",
+                input_path=v_path,
+                output_path=out_path,
+                profile_key="remux",
+                pipeline_builder=lambda info, ip=v_path, op=out_path, ents=valid_entries, st=style: (
+                    build_smart_subtitles_pipeline(ip, op, ents, st, info)
+                ),
+            )
+        )
 
     def _on_subs_mode_changed(self) -> None:
         self.subs_stack.setCurrentIndex(0 if self.subs_mode_combo.currentData() == "file" else 1)
@@ -1548,5 +1831,7 @@ class TranscoderDialog(QDialog):
             self._tc_probe.cancel()
         if self._subs_probe is not None:
             self._subs_probe.cancel()
+        if self._preflight_worker is not None and self._preflight_worker.isRunning():
+            self._preflight_worker.cancel()
         self.split_widget.cancel_probe()
         super().closeEvent(event)

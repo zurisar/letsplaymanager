@@ -670,6 +670,22 @@
     "subs_pos_top": "Вверху",
     "btn_add_subtitle": "Добавить фразу",
     "err_subs_file_required": "Выберите файл субтитров (.srt или .ass).",
-    "err_subs_empty": "Добавьте хотя бы одну фразу с непустым текстом."
+    "err_subs_empty": "Добавьте хотя бы одну фразу с непустым текстом.",
+    "lbl_audio_preflight": "Проверка аудиодорожек:",
+    "hint_audio_preflight": "Быстрый анализ громкости на пустой микрофон или перегруз",
+    "btn_check_audio": "Проверить звук",
+    "col_audio_track": "Дорожка",
+    "col_audio_mean": "Средняя",
+    "col_audio_peak": "Пик",
+    "col_audio_status": "Статус",
+    "status_audio_checking": "Анализ аудиодорожек...",
+    "status_audio_checking_track": "Проверка дорожки {current} из {total}...",
+    "status_audio_all_ok": "Проверено дорожек: {count} — проблем не обнаружено",
+    "status_audio_issues_found": "Найдено проблем: {issues} из {total}",
+    "audio_status_ok": "Норма",
+    "audio_status_silent": "Тишина / пусто",
+    "audio_status_quiet": "Очень тихо",
+    "audio_status_clipping": "Перегруз (клиппинг)",
+    "err_no_audio_streams": "В файле не найдено аудиодорожек."
         
 }
