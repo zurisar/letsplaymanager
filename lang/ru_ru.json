@@ -656,6 +656,20 @@
     "shift_preview_single": "Будет сдвинуто эпизодов: {count} (с {old_date} на {new_date})",
     "shift_preview_range": "Будет сдвинуто эпизодов: {count} (с {old_start}–{old_end} на {new_start}–{new_end})",
     "btn_apply_shift": "Применить сдвиг",
-    "msg_shift_past_error": "Нельзя сдвинуть даты выхода эпизодов в прошлое."
+    "msg_shift_past_error": "Нельзя сдвинуть даты выхода эпизодов в прошлое.",
+    "unit_sec_short": "сек",
+    "placeholder_subtitle_text": "Текст субтитра...",
+    "hint_subs_manual_warning": "Этот режим предназначен для быстрой вставки 2–5 коротких фраз (например, исправить оговорку), чтобы не перекодировать весь ролик. Для полноценных субтитров используйте .srt/.ass файл в режиме выше.",
+    "lbl_subs_font": "Шрифт:",
+    "lbl_subs_size": "Размер:",
+    "btn_subs_color": "Цвет",
+    "dlg_select_subs_color": "Выберите цвет субтитров",
+    "lbl_subs_position": "Позиция:",
+    "subs_pos_bottom": "Внизу",
+    "subs_pos_middle": "По центру",
+    "subs_pos_top": "Вверху",
+    "btn_add_subtitle": "Добавить фразу",
+    "err_subs_file_required": "Выберите файл субтитров (.srt или .ass).",
+    "err_subs_empty": "Добавьте хотя бы одну фразу с непустым текстом."
         
 }

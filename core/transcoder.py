@@ -388,6 +388,8 @@ class TranscodeTask:
     raw_args: list[str] | None = None
     expected_duration: float | None = None
     temp_files: list[str] = field(default_factory=list)
+    temp_dirs: list[str] = field(default_factory=list)
+    pipeline_builder: object | None = None  # callable(info) -> (list[BuiltCommand], list[str])
     delete_source: bool = False
     meta: dict = field(default_factory=dict)
 
@@ -471,6 +473,24 @@ class _CopyWorker(QThread):
             self.done.emit(False, str(e))
 
 
+class _PipelineBuildWorker(QThread):
+    """Асинхронная подготовка многошагового пайплайна (например, поиск ключевых кадров)."""
+
+    ready = pyqtSignal(bool, object, object, str)  # ok, steps, temp_dirs, error
+
+    def __init__(self, builder, info: MediaInfo | None):
+        super().__init__()
+        self._builder = builder
+        self._info = info
+
+    def run(self) -> None:
+        try:
+            steps, temp_dirs = self._builder(self._info)
+            self.ready.emit(True, steps, temp_dirs, "")
+        except Exception as e:
+            self.ready.emit(False, [], [], str(e))
+
+
 class _TranscodeRunner(QObject):
     """Одна задача: probe → ffmpeg → проверка выхода → (опционально) удаление исходника."""
 
@@ -489,6 +509,11 @@ class _TranscodeRunner(QObject):
         self._duration = 0.0
         self._canceled = False
         self._done = False
+        self._pipeline_worker: _PipelineBuildWorker | None = None
+        self._steps: list = []
+        self._step_index: int = 0
+        self._total_steps_duration: float = 0.0
+        self._completed_steps_duration: float = 0.0
 
     # -- жизненный цикл
 
@@ -499,6 +524,19 @@ class _TranscodeRunner(QObject):
             self.task.progress = 0
             self.task.error_message = ""
 
+            if self.task.pipeline_builder is not None:
+                if self._same_paths():
+                    self._finish(False, _("err_same_paths"))
+                    return
+                if not os.path.exists(self.task.input_path):
+                    self._finish(False, _("err_source_not_found"))
+                    return
+                self.log.emit("PROBE: " + self.task.input_path)
+                self._probe = FFprobeProcess(self.task.input_path, parent=self)
+                self._probe.finished.connect(self._on_probed)
+                self._probe.start()
+                return
+            
             # Если команду собрал SegmentEngine — идём напрямую в FFmpeg
             if self.task.raw_args is not None:
                 if self.task.input_path and self._same_paths():
@@ -572,7 +610,87 @@ class _TranscodeRunner(QObject):
         self._info = info if ok else None
         self._duration = self._info.duration if self._info else 0.0
         self.task.duration = self._duration
+
+        if self.task.pipeline_builder is not None:
+            self.log.emit("PIPELINE: analyzing keyframes & building steps...")
+            self._pipeline_worker = _PipelineBuildWorker(self.task.pipeline_builder, self._info)
+            self._pipeline_worker.ready.connect(self._on_pipeline_ready)
+            self._pipeline_worker.start()
+            return
+
         self._start_ffmpeg()
+
+    def _on_pipeline_ready(self, ok: bool, steps: list, temp_dirs: list, error: str) -> None:
+        self._pipeline_worker = None
+        if self._canceled:
+            self.task.temp_dirs.extend(temp_dirs or [])
+            self._finish(False, _("status_canceled"), canceled=True)
+            return
+        self.task.temp_dirs.extend(temp_dirs or [])
+        if not ok or not steps:
+            self._finish(False, error or _("status_conversion_error"))
+            return
+        self._steps = list(steps)
+        self._step_index = 0
+        self._completed_steps_duration = 0.0
+        self._total_steps_duration = sum(max(0.1, float(s.expected_duration or 0.0)) for s in self._steps)
+        self._start_next_step()
+
+    def _start_next_step(self) -> None:
+        if self._canceled:
+            self._cleanup_partial()
+            self._finish(False, _("status_canceled"), canceled=True)
+            return
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(self.task.output_path)), exist_ok=True)
+        except OSError as e:
+            self._finish(False, str(e))
+            return
+
+        step = self._steps[self._step_index]
+        step_dur = max(0.1, float(step.expected_duration or 0.0))
+        self.log.emit(f"STEP [{self._step_index + 1}/{len(self._steps)}]")
+        self._ffmpeg = FFmpegProcess(step.args, duration=step_dur, parent=self)
+        self._ffmpeg.progress.connect(self._on_step_progress)
+        self._ffmpeg.log_line.connect(self.log)
+        self._ffmpeg.finished.connect(self._on_step_finished)
+        self._ffmpeg.start()
+
+    def _on_step_progress(self, snap: ProgressSnapshot) -> None:
+        step = self._steps[self._step_index]
+        step_dur = max(0.1, float(step.expected_duration or 0.0))
+        cur_done = self._completed_steps_duration + (snap.percent / 100.0) * step_dur
+        overall_pct = min(99.0, (cur_done / max(0.1, self._total_steps_duration)) * 100.0)
+        combined = ProgressSnapshot(
+            percent=overall_pct,
+            out_time=cur_done,
+            duration=self._total_steps_duration,
+            fps=snap.fps,
+            speed=snap.speed,
+            speed_value=snap.speed_value,
+            eta_sec=snap.eta_sec,
+            state=snap.state,
+        )
+        self.progress.emit(combined)
+
+    def _on_step_finished(self, ok: bool, message: str) -> None:
+        canceled = self._ffmpeg is not None and self._ffmpeg.was_canceled
+        if canceled or self._canceled:
+            self._cleanup_partial()
+            self._finish(False, _("status_canceled"), canceled=True)
+            return
+        if not ok:
+            self._cleanup_partial()
+            self._finish(False, message or _("status_conversion_error"))
+            return
+
+        step = self._steps[self._step_index]
+        self._completed_steps_duration += max(0.1, float(step.expected_duration or 0.0))
+        self._step_index += 1
+        if self._step_index < len(self._steps):
+            self._start_next_step()
+        else:
+            self._on_ffmpeg_finished(True, _("status_done"))
 
     def _start_ffmpeg(self) -> None:
         try:
@@ -666,6 +784,9 @@ class _TranscodeRunner(QObject):
                     os.remove(path)
                 except OSError:
                     pass
+        for folder in self.task.temp_dirs:
+            if folder and os.path.isdir(folder):
+                shutil.rmtree(folder, ignore_errors=True)
 
     def _finish(self, ok: bool, message: str, canceled: bool = False) -> None:
         if self._done:

@@ -652,5 +652,19 @@
     "shift_preview_single": "Episodes to shift: {count} (from {old_date} to {new_date})",
     "shift_preview_range": "Episodes to shift: {count} (from {old_start}–{old_end} to {new_start}–{new_end})",
     "btn_apply_shift": "Apply Shift",
-    "msg_shift_past_error": "Cannot shift episode publish dates into the past."
+    "msg_shift_past_error": "Cannot shift episode publish dates into the past.",
+    "unit_sec_short": "s",
+    "placeholder_subtitle_text": "Subtitle text...",
+    "hint_subs_manual_warning": "This mode is designed for quickly inserting 2–5 short phrases (e.g. fixing a slip of the tongue) without re-encoding the entire video. For full subtitles, use an .srt/.ass file in the mode above.",
+    "lbl_subs_font": "Font:",
+    "lbl_subs_size": "Size:",
+    "btn_subs_color": "Color",
+    "dlg_select_subs_color": "Select subtitle color",
+    "lbl_subs_position": "Position:",
+    "subs_pos_bottom": "Bottom",
+    "subs_pos_middle": "Center",
+    "subs_pos_top": "Top",
+    "btn_add_subtitle": "Add phrase",
+    "err_subs_file_required": "Please select a subtitle file (.srt or .ass).",
+    "err_subs_empty": "Please add at least one phrase with non-empty text."
     }

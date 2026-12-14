@@ -1,12 +1,14 @@
 import os
 
 from PyQt6.QtCore import QTime, Qt
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
     QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
     QMessageBox, QProgressBar, QPushButton, QRadioButton, QScrollArea,
     QSpinBox, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem,
-    QTabWidget, QTextEdit, QTimeEdit, QVBoxLayout, QWidget,
+    QTabWidget, QTextEdit, QTimeEdit, QVBoxLayout, QWidget, QColorDialog,
+    QFontComboBox
 )
 
 from core.config import _, save_config
@@ -41,6 +43,12 @@ from core.integrations.obs_markers import (
     markers_to_segments,
     resolve_episode_markers,
     save_segments_to_db,
+)
+from core.subtitle_engine import (
+    SubtitleEntry,
+    SubtitleStyle,
+    build_burn_subtitles_command,
+    build_smart_subtitles_pipeline,
 )
 from gui.dialogs.shorts_cutter_dialog import SegmentSplitWidget
 from gui.dialogs.transcode_preset_dialog import TranscodePresetDialog
@@ -91,6 +99,41 @@ class _RangeRowWidget(QWidget):
             label=self.label_edit.text().strip(),
         )
 
+class _SubtitleRowWidget(QWidget):
+    """Строка ручного субтитра: начало, длительность (сек), текст, удаление."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 2, 0, 2)
+
+        layout.addWidget(QLabel(_("lbl_start")))
+        self.start_edit = QTimeEdit()
+        self.start_edit.setDisplayFormat("HH:mm:ss")
+        layout.addWidget(self.start_edit)
+
+        layout.addWidget(QLabel(_("lbl_duration")))
+        self.dur_spin = QSpinBox()
+        self.dur_spin.setRange(1, 300)
+        self.dur_spin.setValue(4)
+        self.dur_spin.setSuffix(f" {_('unit_sec_short')}")
+        layout.addWidget(self.dur_spin)
+
+        self.text_edit = QLineEdit()
+        self.text_edit.setPlaceholderText(_("placeholder_subtitle_text"))
+        layout.addWidget(self.text_edit, 1)
+
+        self.btn_del = QPushButton("✕")
+        self.btn_del.setFixedWidth(28)
+        layout.addWidget(self.btn_del)
+
+    def to_entry(self) -> SubtitleEntry:
+        zero = QTime(0, 0, 0)
+        return SubtitleEntry(
+            start=float(zero.secsTo(self.start_edit.time())),
+            duration=float(self.dur_spin.value()),
+            text=self.text_edit.text().strip(),
+        )
 
 class TranscoderDialog(QDialog):
     """Немодальное окно Transcoder 2.0: вкладки операций, общая панель профиля и очередь."""
@@ -107,6 +150,10 @@ class TranscoderDialog(QDialog):
         self._chapter_rows: list[_RangeRowWidget] = []
         self._batch_files: list[str] = []
         self._episode_id: int | None = None
+        self._subs_rows: list[_SubtitleRowWidget] = []
+        self._subs_color_hex: str = "#FFFFFF"
+        self._subs_media_info: MediaInfo | None = None
+        self._subs_probe: FFprobeProcess | None = None
 
         self.setWindowTitle(_("title_transcoder_queue"))
         self.resize(980, 720)
@@ -270,7 +317,7 @@ class TranscoderDialog(QDialog):
             self.split_widget.set_episode_id(episode_id)
 
         # Вкладка 5: Субтитры
-        self.subs_video_edit.setText(filepath)
+        self._subs_set_video(filepath)
 
         if 0 <= tab_index < self.tabs.count():
             self.tabs.setCurrentIndex(tab_index)
@@ -1499,5 +1546,7 @@ class TranscoderDialog(QDialog):
             self._trim_probe.cancel()
         if self._tc_probe is not None:
             self._tc_probe.cancel()
+        if self._subs_probe is not None:
+            self._subs_probe.cancel()
         self.split_widget.cancel_probe()
         super().closeEvent(event)
