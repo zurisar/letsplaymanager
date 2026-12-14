@@ -449,7 +449,10 @@ class PluginManager:
     ):
         self.ctx = ctx
         self.plugins_dir = Path(user_data_dir) / "plugins"
-        self.builtin_source_dir = Path(builtin_source_dir)
+        if getattr(sys, "frozen", False):
+            self.builtin_source_dir = Path(sys.executable).resolve().parent / "plugins"
+        else:
+            self.builtin_source_dir = Path(builtin_source_dir)
         self.active_mode = active_mode or "gaming"
         self.dev_mode = dev_mode
         self.plugins: dict[str, BasePlugin] = {}

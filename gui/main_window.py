@@ -88,7 +88,7 @@ class LetsPlayManager(QMainWindow):
         self.setMinimumSize(1280, 720)
         self._restore_window_geometry()
 
-        icon_path = os.path.join(BASE_DIR, "assets", "icon.ico")
+        icon_path = os.path.join(APP_DIR, "assets", "icon.ico")
         if os.path.exists(icon_path):
             self.setWindowIcon(QIcon(icon_path))
 

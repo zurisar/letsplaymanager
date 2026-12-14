@@ -2,9 +2,10 @@ import sqlite3
 import logging
 
 def _ver(value: str) -> tuple[int, ...]:
-    """Версия в сравниваемый кортеж: "0.10" -> (0, 10). Битые части считаются нулём."""
+    """Версия в сравниваемый кортеж: "0.9.0-rc1" -> (0, 9, 0)."""
+    base = str(value or "0").split("-", 1)[0]
     parts = []
-    for chunk in str(value or "0").split("."):
+    for chunk in base.split("."):
         digits = "".join(ch for ch in chunk if ch.isdigit())
         parts.append(int(digits) if digits else 0)
     return tuple(parts) or (0,)

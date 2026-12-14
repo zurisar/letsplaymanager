@@ -21,7 +21,9 @@ class UpdateCheckerThread(QThread):
             if response.status_code == 200:
                 releases = response.json()
                 if releases and isinstance(releases, list):
-                    latest_data = releases[0]
+                    latest_data = self._pick_target_release(releases)
+                    if not latest_data:
+                        return
                     
                     latest_version = latest_data.get("tag_name", "").replace("v", "")
                     release_url = "https://lpm-app.ru/#download"
@@ -37,12 +39,27 @@ class UpdateCheckerThread(QThread):
         except Exception as e:
             logging.warning(f"Не удалось проверить обновления: {e}")
 
-    def is_newer_version(self, current, latest):
-        """
-        Умное сравнение версий. Вытаскивает только числа (0.5.1-alpha -> [0, 5, 1]).
-        """
-        def parse_version(v):
-            # Находим все числа в строке, игнорируя текст (alpha, beta, rc и т.д.)
-            return [int(x) for x in re.findall(r'\d+', v)]
-        
+    def _pick_target_release(self, releases: list[dict]) -> dict | None:
+        is_current_pre = "-" in APP_VERSION
+        for rel in releases:
+            if rel.get("draft"):
+                continue
+            if rel.get("prerelease") and not is_current_pre:
+                continue
+            return rel
+        return None
+
+    def is_newer_version(self, current: str, latest: str) -> bool:
+        """Сравнивает semver с учётом суффиксов: 0.9.0-rc1 < 0.9.0-rc2 < 0.9.0."""
+        def parse_version(v: str) -> tuple[tuple[int, ...], int, int]:
+            clean = (v or "0").strip().lstrip("vV")
+            base, sep, pre = clean.partition("-")
+            nums = tuple(int(x) for x in re.findall(r"\d+", base)) or (0,)
+            # Стабильный релиз (1) всегда новее pre-release (0) с тем же номером
+            if not sep:
+                return (nums, 1, 0)
+            pre_nums = re.findall(r"\d+", pre)
+            pre_num = int(pre_nums[0]) if pre_nums else 0
+            return (nums, 0, pre_num)
+
         return parse_version(latest) > parse_version(current)
